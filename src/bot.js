@@ -2,13 +2,22 @@
 // במחשב/בשרת – רץ כל הזמן (startBot). בענן (GitHub) – קורא את מה שהצטבר בכל הרצה (handleUpdates).
 import { api, chatIds, isConfigured, sendTelegram } from './telegram.js';
 import { log } from './config.js';
+import { isAlertFeed } from './news.js';
 
 export const HELP = `👋 <b>אני סוכן הכרטיסים שלך</b>
 
-🔗 <b>שלח קישור למופע</b> – אבדוק את כל התאריכים, אשלח מה הכי קרוב (2–5 כרטיסים) ואמשיך לעקוב.
-אפשר להוסיף כמות ומחיר: <code>קישור 3 עד 300</code>
+יש רק שני דברים לזכור:
 
-<b>פקודות:</b>
+🎤 <b>כתוב שם של אמן</b> – אחפש את ההופעות שלו בקופות ובגוגל.
+🔗 <b>שלח קישור למופע</b> – אמצא את המקומות הכי קרובים ואמשיך לעקוב.
+     אפשר להוסיף כמות ומחיר: <code>קישור 3 עד 300</code>
+
+כל השאר בכפתורים למטה 👇
+לבד אני סורק את הקופות פעמיים ביום ואת גוגל כל שעתיים, ושולח רק מה שחדש.
+
+<i>לרשימת כל הפקודות: /more</i>`;
+
+export const MORE = `<b>כל הפקודות:</b>
 /list – המופעים שלך במעקב (עם כפתורים)
 /hot &lt;מספר&gt; – מעקב צפוף (כל כמה דקות) למופע חם
 /sale &lt;קישור&gt; &lt;כמות&gt; – מצב קנייה עכשיו (במחשב)
@@ -22,15 +31,20 @@ export const HELP = `👋 <b>אני סוכן הכרטיסים שלך</b>
 /status – מצב המערכת
 /myid – מספר הצ'אט שלך`;
 
+/** כפתורי התפריט הקבוע → פקודה */
+const MENU_CMD = { '📋 המעקב שלי': 'list', '⭐ האמנים שלי': 'follows', '🆕 מה חדש': 'new', '🔄 סרוק עכשיו': 'check', '📊 מצב': 'status', '❓ עזרה': 'help' };
+
 /** כתיבה חופשית בעברית → פקודה ("עקוב אחרי נועה קירל" = /follow נועה קירל). */
 const HEBREW = [
   [/^(?:תעקוב|עקוב|לעקוב)(?:\s+אחרי)?\s+(.+)$/, 'follow'],
+  [/^(?:חפש|תחפש|חיפוש)(?:\s+(?:לי|את))?\s+(.+)$/, 'search'],
   [/^(?:הפסק|תפסיק|להפסיק)\s+לעקוב(?:\s+אחרי)?\s+(.+)$/, 'unfollow'],
 ];
 
 /** מפרק הודעה: פקודה, קישור, כמות, מחיר מקסימלי ושעה. מחזיר null אם לא זוהתה. */
 export function parseCommand(text) {
   let t = String(text || '').trim();
+  if (MENU_CMD[t]) t = `/${MENU_CMD[t]}`;
   for (const [re, cmd] of HEBREW) {
     const m = t.match(re);
     if (m && !/https?:\/\//.test(t)) t = `/${cmd} ${m[1]}`;
@@ -53,6 +67,13 @@ export function parseCommand(text) {
   return { cmd, url, quantity: nums ? Number(nums[nums.length - 1]) : null, arg: nums ? Number(nums[0]) : null, maxPrice, time, rest: freeText };
 }
 
+const SMALL_TALK = /^(תודה|היי|הי|שלום|אוקיי?|סבבה|מעולה|כן|לא|טוב|בסדר|אחלה|ok|hi|hello|thanks?|test|בדיקה)[\s!.?]*$/i;
+/** נראה כמו שם של אמן: קצר, בלי סימן שאלה, ולא סתם "תודה". */
+export const isName = (t) => {
+  const s = String(t).trim();
+  return s.length >= 2 && s.length <= 40 && s.split(/\s+/).length <= 5 && !/[\/?\n]/.test(s) && !SMALL_TALK.test(s) && /\p{L}/u.test(s);
+};
+
 /** פקודה שנשלחה בלי שם (למשל /follow מהתפריט) – ההודעה הבאה של אותו אדם היא השם. */
 const awaiting = new Map();
 
@@ -66,12 +87,13 @@ export async function handleUpdates(cfg, updates, h, offset = 0) {
       if (u.callback_query) {
         const q = u.callback_query;
         const from = String(q.message?.chat?.id ?? q.from.id);
-        await api(cfg.telegram, 'answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
+        api(cfg.telegram, 'answerCallbackQuery', { callback_query_id: q.id }).catch(() => {});
         if (!allowed.has(from)) continue;
         const [action, id] = String(q.data || '').split(':');
         log(`כפתור (${q.from?.first_name || from}): ${q.data}`);
         const answer = await h.onButton(action, id, from);
-        if (answer) await sendTelegram(cfg.telegram, answer, from);
+        const r = typeof answer === 'string' ? { text: answer } : answer;
+        if (r?.text) await sendTelegram(cfg.telegram, r.text, from, { buttons: r.buttons });
         continue;
       }
 
@@ -80,7 +102,7 @@ export async function handleUpdates(cfg, updates, h, offset = 0) {
       const from = String(msg.chat.id);
       const reply = (r) => {
         const { text, buttons } = typeof r === 'string' ? { text: r } : r || {};
-        return text ? sendTelegram(cfg.telegram, text, from, { buttons }) : null;
+        return text ? sendTelegram(cfg.telegram, text, from, { buttons, keyboard: true }) : null;
       };
       if (!allowed.has(from)) {
         await reply(`🔒 <b>אין לך הרשאה לסוכן הזה</b>\nמספר הצ'אט שלך: <code>${from}</code>\nשלח אותו לבעלים כדי שיוסיף אותך.`);
@@ -97,8 +119,18 @@ export async function handleUpdates(cfg, updates, h, offset = 0) {
         await reply(c.cmd === 'follow' ? '⭐ איזה אמן לעקוב? כתוב את השם בהודעה הבאה (למשל: <code>שלמה ארצי</code>)' : 'אחרי איזה אמן להפסיק לעקוב? כתוב את השם בהודעה הבאה.');
         continue;
       }
+      // טקסט חופשי שאינו פקודה או קישור = שם של אמן לחיפוש
+      if (!c && isName(msg.text)) c = { cmd: 'search', rest: msg.text.trim() };
+      if (!c && SMALL_TALK.test(msg.text.trim())) {
+        await reply('🙂 אני כאן. כתוב לי שם של אמן או שלח קישור למופע.');
+        continue;
+      }
       const ctx = { from, maxPrice: c?.maxPrice, time: c?.time };
       if (!c || c.cmd === 'start' || c.cmd === 'help') await reply(HELP);
+      else if (c.cmd === 'more') await reply(MORE);
+      else if (c.cmd === 'search' && c.rest) await reply(await h.onSearch(c.rest, from));
+      else if (c.cmd === 'new') await reply(await h.onNew(from));
+      else if (c.cmd === 'watch' && isAlertFeed(c.url)) await reply(await h.onFeed(c.url, from));
       else if (c.cmd === 'myid') await reply(`מספר הצ'אט שלך: <code>${from}</code>`);
       else if (c.cmd === 'watch' && c.url) await reply(await h.onWatch(c.url, c.quantity, ctx));
       else if (c.cmd === 'sale' && c.url) await reply(await h.onSale(c.url, c.quantity, ctx));
@@ -116,6 +148,8 @@ export async function handleUpdates(cfg, updates, h, offset = 0) {
       else await reply('לא הבנתי 🤔\n\n' + HELP);
     } catch (e) {
       log(`שגיאה בטיפול בהודעה: ${e.message}`);
+      const to = String(u.message?.chat?.id ?? u.callback_query?.message?.chat?.id ?? '');
+      if (allowed.has(to)) await sendTelegram(cfg.telegram, '😕 משהו השתבש אצלי. נסה שוב בעוד רגע.', to).catch(() => {});
     }
   }
   return offset;
@@ -124,6 +158,7 @@ export async function handleUpdates(cfg, updates, h, offset = 0) {
 /** תפריט הפקודות שטלגרם מציג כשמקלידים "/" (עם הסברים בעברית). */
 export const COMMANDS = [
   ['list', 'המופעים שלי במעקב'],
+  ['new', 'מה חדש השבוע: בקופות ובגוגל'],
   ['follow', 'לעקוב אחרי אמן – הודעה כשעולה לו מופע'],
   ['follows', 'האמנים שאני עוקב אחריהם'],
   ['stars', '100 האמנים המובילים שהסוכן עוקב אחריהם'],
@@ -134,7 +169,8 @@ export const COMMANDS = [
   ['check', 'לבדוק הכל עכשיו'],
   ['sites', 'האתרים שהסוכן מכיר'],
   ['status', 'מצב המערכת'],
-  ['help', 'עזרה ורשימת פקודות'],
+  ['help', 'עזרה'],
+  ['more', 'רשימת כל הפקודות'],
 ];
 
 export function startBot(cfg, h) {

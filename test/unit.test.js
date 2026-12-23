@@ -296,3 +296,42 @@ test('הודעת סריקה: מופע עם הרבה תאריכים תופס מק
   assert.match(t, /<b>שלמה ארצי<\/b>/);
   assert.ok(t.length < 4000);
 });
+
+test('גוגל: פירוק RSS ו-Alerts, הכרזות בלבד, בלי כפילויות ובלי ידיעה פעמיים', async () => {
+  const { parseFeed, isAnnouncement, sameStory, scanNews, isAlertFeed } = await import('../src/news.js');
+  const now = Date.now();
+  const item = (t, s, ago = 1) => `<item><title>${t} - ${s}</title><link>https://news.google.com/x/${encodeURIComponent(t)}</link><pubDate>${new Date(now - ago * 86400000).toUTCString()}</pubDate><source url="https://a">${s}</source></item>`;
+  assert.deepEqual(parseFeed(item('ג׳ני תגיע להופעה', 'כאן 11'))[0].title, 'ג׳ני תגיע להופעה');
+  const atom = '<entry><title type="html">&lt;b&gt;מופע&lt;/b&gt; חדש</title><link href="https://www.google.com/url?rct=j&amp;url=https://site.co.il/a&amp;ct=ga"/><published>2026-12-20T10:00:00Z</published></entry>';
+  assert.deepEqual([parseFeed(atom)[0].title, parseFeed(atom)[0].link, parseFeed(atom)[0].source], ['מופע חדש', 'https://site.co.il/a', 'site.co.il']);
+  for (const t of ['סולנית אייס אוף בייס תגיע להופעה אחת בישראל', 'ויני ויצ׳י מארחים את עידן רייכל למופע אחד', 'הארנבות של ד"ר קספר נפרדים: מופע פרידה']) assert.equal(isAnnouncement(t), true, t);
+  for (const t of ['מיוז של מטא מגיע לישראל: מה הסוכן AI עושה', 'אקס מכבי תל אביב חוזר לישראל', 'מעולם לא הופיעו בישראל: המחווה לפליטווד מק מגיעה לארץ']) assert.equal(isAnnouncement(t), false, t);
+  assert.equal(sameStory('ג׳ני ברגרן מאייס אוף בייס מגיעה', 'הסולנית ג׳ני ברגרן תגיע להופעה'), true);
+  assert.equal(sameStory('ריטה במופע חדש בקיסריה', 'שלמה ארצי במופע חדש'), false);
+  assert.equal(isAlertFeed('https://www.google.com/alerts/feeds/0123/456'), true);
+  const db = { follows: [{ kw: 'ריטה', owner: '7' }] };
+  const sent = [];
+  const xml = item('ריטה תגיע להופעה חדשה בקיסריה', 'ynet') + item('ישן: להקה מגיעה להופעה', 'ynet', 20);
+  const opts = { fetchFn: async () => ({ ok: true, text: async () => xml }), pause: 0, now };
+  assert.equal(await scanNews(db, async (t, o) => sent.push(o.to), opts), 1);
+  assert.deepEqual(sent, ['7']); // אישית למי שעוקב
+  assert.equal(await scanNews(db, async () => sent.push('שוב'), opts), 0);
+});
+
+test('נוחות: כפתורי תפריט, שם אמן חופשי, הודעות ארוכות והרבה תאריכים', async () => {
+  const { isName } = await import('../src/bot.js');
+  const { splitMessage, formatDates, formatReport } = await import('../src/telegram.js');
+  assert.equal(parseCommand('📋 המעקב שלי').cmd, 'list');
+  assert.equal(parseCommand('חפש לי עומר אדם').rest, 'עומר אדם');
+  assert.equal(isName('שלמה ארצי'), true);
+  for (const t of ['תודה', 'שלום!', 'מה קורה?', '/x', '12']) assert.equal(isName(t), false, t);
+  const parts = splitMessage(Array.from({ length: 300 }, (_, i) => `<b>שורה ${i}</b> טקסט ארוך`).join('\n\n'));
+  assert.ok(parts.length > 1 && parts.every((p) => p.replace(/<[^>]+>/g, '').length <= 3900));
+  const o = (q, row) => ({ quantity: q, zone: 'אולם', section: 'אולם', row, seats: Array.from({ length: q }, (_, i) => i + 1), prices: [179] });
+  const dates = Array.from({ length: 41 }, (_, i) => ({ event: { url: `https://x/${i}`, date: `תאריך ${i}` }, options: [o(2, String(i + 1)), o(3, String(i + 1))], improved: [] }));
+  const t = formatDates('א: אודי', dates);
+  assert.match(t, /בדקתי 41 תאריכים/);
+  assert.match(t, /שורה 1 · אולם · 179 ₪ · ל-2–3 יחד/);
+  assert.match(t, /ועוד 31 תאריכים/);
+  assert.equal((formatReport({ name: 'א: ב', url: 'https://x' }, [o(2, '3'), o(3, '3')]).match(/שורה 3/g) || []).length, 1);
+});

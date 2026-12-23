@@ -1,12 +1,14 @@
 // הלוגיקה המשותפת למחשב, לשרת ולענן: בדיקות, מעקב, בריאות האתרים, סיכום יומי, פקודות וכפתורים.
 import { resolveEvent, log, israelNow } from './config.js';
 import { save, once } from './storage.js';
-import { formatReport, formatDigest, formatAvail } from './telegram.js';
+import { formatReport, formatDigest, formatAvail, formatDates } from './telegram.js';
+import { scanNews, newsAbout, formatNews } from './news.js';
+import { matchesArtist } from './translit.js';
 import { siteFor, sitesText, LEVELS } from './sites.js';
 import { launchScanner } from './browser.js';
 import { checkEvent, pickAdapter, targetRowOf, esc } from './check.js';
 import { rowNum } from './seats.js';
-import { announceNewShows, announceStars, probeNewSites, follow, unfollow, followsOf, linkFor, saveCatalog, existingShowsMessage } from './scout.js';
+import { announceNewShows, announceStars, probeNewSites, follow, unfollow, followsOf, linkFor, saveCatalog, existingShowsMessage, shortId } from './scout.js';
 import { starsText, STARS } from './artists.js';
 import { intlEnabled, searchArtistAbroad, diffShows, formatChanges, formatExisting } from './intl.js';
 import { formatSubChanges, formatSubList } from './adapters/tickchak.js';
@@ -21,11 +23,15 @@ export const withQuantity = (ev, q) => (q ? { ...ev, quantity: q, quantities: [q
 const flat = (r) => (r.parts ? r.parts.flatMap(flat) : [r]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const short = (url) => url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 45);
+/** שם קריא למופע מהסריקה: בלי שם האתר ובלי "אחרונים"/"לרכישת כרטיסים". */
+const cleanName = (n) => (n.split(': ').slice(1).join(': ') || n).replace(/^המופע של /, '').replace(/\s*(אחרונים|לרכישת כרטיסים)\s*$/, '').trim();
+const onlyName = (n) => cleanName(n).split(/ · \d{1,2}\.\d{1,2} /)[0];
+const isAddress = (n) => !n || /^[\w.-]+\.[a-z]{2,}\//i.test(n);
 const SITE_NAMES = { kupat: 'קופת ת"א', ticketmaster: 'Ticketmaster', generic: 'אתר כללי' };
 
 /** אירוע מתוך רשומת מעקב. */
 export const watchEvent = (cfg, w) =>
-  withQuantity(resolveEvent(cfg, { url: w.url, watchId: w.id, owner: w.owner, hot: w.hot, autoGrab: w.autoGrab, ...(w.maxPrice ? { maxPrice: w.maxPrice } : {}) }), w.quantity);
+  withQuantity(resolveEvent(cfg, { url: w.url, ...(w.name ? { name: w.name } : {}), watchId: w.id, owner: w.owner, hot: w.hot, autoGrab: w.autoGrab, ...(w.maxPrice ? { maxPrice: w.maxPrice } : {}) }), w.quantity);
 
 /**
  * notify(text, { to, urgent, buttons }) – מגיע מ-messenger.js
@@ -141,7 +147,32 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     }
   }
 
+  /** שומר ברשומת המעקב שם, מספר תאריכים והשורה הכי קרובה – כדי ש"המעקב שלי" יהיה קריא. */
+  function describeWatch(ev, r) {
+    if (!ev.watchId || !watches.get(ev.watchId)) return;
+    const parts = flat(r);
+    const name = [r.event?.name, parts[0]?.event?.name].find((n) => !isAddress(n));
+    const rows = parts.flatMap((p) => p.options.map((o) => rowNum(o.row))).filter(Number.isFinite);
+    if (!parts.length) return;
+    watches.update(ev.watchId, { ...(name ? { name: onlyName(name) } : {}), dates: parts.length, bestRow: rows.length ? Math.min(...rows) : null });
+  }
+
   async function reportImprovements(r) {
+    // הרבה תאריכים שהשתפרו יחד = הודעה אחת
+    const better = flat(r).filter((p) => p.improved?.length && !p.avail && !p.subs);
+    const merged = better.length > 2;
+    if (merged) {
+      const ev = { ...r.event, watchId: r.event.watchId };
+      db.stats.alerts++;
+      await notify(formatDates(ev.name, better, { targetRow: target, improvedOnly: true }), { to: ev.owner, urgent: !!ev.hot || !!ev.autoGrab, buttons: buttonsFor(ev) });
+    }
+    // תפיסה אוטומטית: תאריך אחד בלבד – הקרוב ביותר לבמה
+    const grab = better
+      .filter((p) => p.event.autoGrab)
+      .map((p) => ({ p, row: Math.min(...p.improved.map((o) => rowNum(o.row))) }))
+      .filter((x) => x.row <= target)
+      .sort((a, b) => a.row - b.row)[0];
+    if (grab && onGrab) onGrab(grab.p.event);
     for (const part of flat(r)) {
       // עמוד עם כמה מופעים (טיקצ'אק): התראה על מופע שנפתח למכירה או שנוסף
       if (part.subChanges?.length) {
@@ -159,15 +190,13 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
         await notify(formatAvail(part.event, part.avail, part.availChange), { to: part.event.owner, urgent: true, buttons: buttonsFor(part.event) });
         continue;
       }
-      if (!part.improved.length) continue;
+      if (!part.improved.length || merged) continue;
       db.stats.alerts++;
       await notify(formatReport(part.event, part.improved, { improvedOnly: true, targetRow: target }), {
         to: part.event.owner,
         urgent: !!part.event.hot || !!part.event.autoGrab, // מעקב צפוף / תפיסה אוטומטית = דחוף גם בשעות השקט
         buttons: buttonsFor(part.event),
       });
-      // תפיסה אוטומטית: רק במופעים שסימנת, ורק כשנמצא משהו בשורות היעד
-      if (part.event.autoGrab && onGrab && part.improved.some((o) => rowNum(o.row) <= target)) onGrab(part.event);
     }
   }
 
@@ -181,8 +210,13 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
         await notify(`📅 <b>האירוע הזה כבר עבר</b>, אז הוא לא במעקב.\n${esc(ev.url)}`, { to: ev.owner });
         return;
       }
-      const parts = flat(r).filter((p) => p.status !== 'queue');
-      if (!parts.length && r.status !== 'queue') await notify(`😕 לא מצאתי תאריכים פתוחים למכירה ב:\n${esc(ev.url)}`, { to: ev.owner });
+      describeWatch(ev, r);
+      const all = flat(r).filter((p) => p.status !== 'queue');
+      const dated = all.filter((p) => !p.subs && !p.avail);
+      const many = dated.length > 2;
+      if (many) await notify(formatDates(r.event.name, dated, { targetRow: target }), { to: ev.owner, buttons: buttonsFor(ev) });
+      const parts = many ? all.filter((p) => p.subs || p.avail) : all;
+      if (!all.length && r.status !== 'queue') await notify(`😕 לא מצאתי תאריכים פתוחים למכירה ב:\n${esc(ev.url)}`, { to: ev.owner });
       for (const part of parts) {
         const text = part.subs
           ? formatSubList(part.event.name, part.subs)
@@ -200,10 +234,12 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
   }
 
   let running = false;
+  let progress = null; // { done, total } בזמן סריקה כללית
   /** סבב מלא: המופעים במעקב (התראה כשמשהו השתפר) + סריקה כללית (הודעת סיכום אחת). */
   async function runCycle({ force = false } = {}) {
     if (running) return false;
     running = true;
+    progress = null;
     const mine = [...configEvents().map((e) => withQuantity(resolveEvent(cfg, e), e.quantity)), ...watches.list().map((w) => watchEvent(cfg, w))];
     // חיסכון: המופעים במעקב נבדקים בכל סבב, הסריקה הכללית (הכבדה) רק כל discoverEveryHours שעות
     const discoverDue = force || !db.lastDiscovery || Date.now() - Date.parse(db.lastDiscovery) >= (cfg.discoverEveryHours ?? 12) * 3600 * 1000;
@@ -233,13 +269,22 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
       const discovered = [];
       let sinceDigest = 0;
       const sendDigest = async () => {
-        const digest = formatDigest(discovered.splice(0), target);
+        const batch = discovered.splice(0);
+        const digest = formatDigest(batch, target);
         sinceDigest = 0;
-        if (digest) await notify(digest, { urgent: false });
+        if (digest) await notify(digest, { urgent: false, buttons: digestButtons(batch) });
       };
-      for (const ev of events) {
+      let lastMine = Date.now();
+      for (const [i, ev] of events.entries()) {
+        progress = { done: i, total: events.length };
+        // סריקה כללית ארוכה לא מעכבת את המופעים שבמעקב: הם נבדקים גם באמצע, כל שעה
+        if (ev.discovered && Date.now() - lastMine >= (cfg.checkEveryMinutes ?? 60) * 60000) {
+          lastMine = Date.now();
+          await checkMine(browser);
+        }
         try {
           const r = await checkTracked(browser, ev);
+          describeWatch(ev, r);
           log(`  ${ev.name}: ${r.status}, ${r.options.length} אפשרויות, ${r.improved.length} שיפורים`);
           if (ev.discovered) discovered.push(...flat(r));
           else await reportImprovements(r);
@@ -261,6 +306,43 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
       save(db);
       await browser?.close();
       running = false;
+      progress = null;
+    }
+  }
+
+  async function checkMine(browser) {
+    for (const w of watches.list()) {
+      try {
+        const ev = watchEvent(cfg, w);
+        const r = await checkTracked(browser, ev);
+        describeWatch(ev, r);
+        await reportImprovements(r);
+      } catch (e) {
+        log(`  שגיאה ב-${w.url}: ${e.message.split('\n')[0]}`);
+      }
+    }
+  }
+
+  /** כפתורי 👀 למופעים שבהודעת הסריקה (עד 5, כל מופע פעם אחת). */
+  function digestButtons(results) {
+    const seen = new Map();
+    const top = (r) => Math.min(...r.improved.map((o) => rowNum(o.row)));
+    for (const r of results.filter((r) => r.improved.length && top(r) <= target).sort((a, b) => top(a) - top(b))) if (!seen.has(onlyName(r.event.name))) seen.set(onlyName(r.event.name), r.event.url);
+    return [...seen].slice(0, 5).map(([name, url]) => [{ text: `👀 עקוב: ${name.slice(0, 30)}`, data: `w:${shortId(db, url)}` }]);
+  }
+
+  // ---------- גוגל ----------
+  let newsRunning = false;
+  /** כל newsEveryHours שעות (ברירת מחדל 2): הופעות חדשות שהוכרזו ברשת. */
+  async function checkNews(force = false) {
+    if (cfg.news === false || newsRunning) return;
+    if (!force && db.newsAt && Date.now() - Date.parse(db.newsAt) < (cfg.newsEveryHours ?? 2) * 3600 * 1000 - 60000) return;
+    newsRunning = true;
+    try {
+      await scanNews(db, notify);
+    } finally {
+      newsRunning = false;
+      save(db);
     }
   }
 
@@ -316,7 +398,10 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     try {
       for (const h of hot) {
         try {
-          await reportImprovements(await checkTracked(browser, h.build()));
+          const ev = h.build();
+          const r = await checkTracked(browser, ev);
+          describeWatch(ev, r);
+          await reportImprovements(r);
         } catch (e) {
           log(`  [hot] שגיאה ב-${h.url}: ${e.message.split('\n')[0]}`);
         }
@@ -337,9 +422,11 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     const lines = [
       `📊 <b>מצב הסוכן</b> (${mode === 'server' ? 'שרת' : mode === 'cloud' ? 'GitHub' : 'מחשב'})`,
       '',
-      `🎟️ במעקב: ${w.length} מופעים${w.some((x) => x.hot) ? ` (🔥 ${w.filter((x) => x.hot).length} צפוף)` : ''}`,
+      `🎟️ במעקב: ${w.length === 1 ? 'מופע אחד' : `${w.length} מופעים`}${w.some((x) => x.hot) ? ` (🔥 ${w.filter((x) => x.hot).length} צפוף)` : ''}`,
+      ...(running ? [`⏳ סריקה רצה עכשיו: ${progress ? `${progress.done} מתוך ${progress.total}` : 'אוסף את רשימת המופעים'}`] : []),
+      `🌐 גוגל נבדק: ${db.newsAt ? new Date(db.newsAt).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem' }) : 'עוד לא'}`,
       `🔄 סבב מלא אחרון: ${db.lastCycle ? new Date(db.lastCycle).toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem' }) : 'עוד לא'}`,
-      `📈 מאז ${new Date(s.since).toLocaleDateString('he-IL', { timeZone: 'Asia/Jerusalem' })}: ${s.cycles} סבבים · ${s.checks} בדיקות · ${s.alerts} התראות · ${s.errors} שגיאות`,
+      `📈 מאז ${new Date(s.since).toLocaleDateString('he-IL', { timeZone: 'Asia/Jerusalem' })}: ${s.cycles} סבבים · ${s.checks} בדיקות · ${s.alerts} התראות`,
       '',
       '<b>האתרים:</b>',
       ...Object.entries(db.health).map(([site, h]) => `${h.fails ? '⚠️' : '✅'} ${esc(SITE_NAMES[site] || site)}${h.fails ? ` – ${h.fails} כשלונות: <i>${esc(h.lastError)}</i>` : ''}`),
@@ -350,12 +437,15 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
   async function heartbeat() {
     const now = israelNow();
     if (now.hour < (cfg.heartbeatHour ?? 9) || !once(db, `heartbeat|${now.date}`)) return;
-    // סיכום הבוקר בלי שורות של תקלות באתרים (הן מטופלות לבד; מופיעות רק ב-/status)
-    const summary = statusText()
-      .split('\n')
-      .slice(2)
-      .filter((l) => !l.startsWith('⚠️') && l !== '<b>האתרים:</b>' && !l.startsWith('✅'));
-    await notify(`☀️ <b>בוקר טוב – הסוכן פועל</b>\n\n${summary.join('\n').trim()}`, { urgent: true });
+    // סיכום קצר בשפה פשוטה; הפרטים הטכניים נמצאים ב-📊 מצב
+    const w = watches.list().filter((x) => !isPastUrl(db, x.url));
+    const news = (db.news || []).filter((n) => Date.now() - n.foundAt < 86400000).length;
+    const lines = [
+      w.length ? `🎟️ ${w.length === 1 ? 'מופע אחד' : `${w.length} מופעים`} במעקב שלך` : '🎟️ אין עדיין מופעים במעקב. כתוב לי שם של אמן כדי להתחיל.',
+      `🏟️ ${(db.catalog?.events || []).filter((e) => wanted(e, db)).length} הופעות נסרקות בקופות`,
+      ...(news ? [`🌐 ${news} הכרזות חדשות בגוגל ביממה האחרונה`] : []),
+    ];
+    await notify(`${now.hour < 12 ? '☀️ <b>בוקר טוב!</b>' : '👋 <b>הסיכום היומי</b>'}\n\n${lines.join('\n')}`, { urgent: true });
     db.stats = { since: new Date().toISOString(), cycles: 0, checks: 0, errors: 0, alerts: 0 };
     save(db);
   }
@@ -364,7 +454,7 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
   const saleUnavailable = '🖥️ <b>מצב קנייה עובד רק במחשב</b>\nהוא צריך חלון דפדפן שבו אתה מחובר ומשלם.\nהפעל את הסוכן במחשב (npm start) ושלח שם /sale.';
 
   const handlers = (pending) => ({
-    onWatch: (url, q, { from, maxPrice } = {}) => {
+    onWatch: (url, q, { from, maxPrice, name } = {}) => {
       const site = siteFor(url);
       if (site?.level === 'api') {
         return `🌍 <b>${esc(site.name)}</b> חוסם גלישה אוטומטית, אבל אני עוקב אחריו דרך הממשק הרשמי שלו.\nשלח: <code>/abroad שם האמן</code> או <code>עקוב אחרי שם האמן</code> – ואקבל תאריכים, מתי נפתחת המכירה ומחירים.${intlEnabled(cfg) ? '' : '\n\n⚠️ צריך קודם מפתח חינמי – ההסבר במדריך, סעיף "הופעות בחו"ל".'}`;
@@ -373,36 +463,39 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
         const why = { blocked: 'חוסם סוכנים אוטומטיים, ואני לא עוקף הגנות כאלה', down: 'לא נגיש מהסוכן', guide: 'הוא מנוע חיפוש שמפנה לאתרים אחרים – שלח לי את הקישור לאתר המכירה עצמו' }[site.level];
         return `${LEVELS[site.level].icon} <b>${esc(site.name)}</b> ${why}.\n\nלרשימת האתרים שאני עובד איתם: /sites`;
       }
-      const w = watches.add({ url, owner: from, ...(q ? { quantity: q } : {}), ...(maxPrice ? { maxPrice } : {}) });
+      const w = watches.add({ url, owner: from, ...(q ? { quantity: q } : {}), ...(maxPrice ? { maxPrice } : {}), ...(name ? { name } : {}) });
       pending.push(() => checkNow(watchEvent(cfg, w)));
       const what = q ? `${q} כרטיסים` : `${(cfg.defaults?.quantities || [2]).join('/')} כרטיסים`;
-      return `✅ <b>נוסף למעקב</b> (#${w.id} · ${what}${maxPrice ? ` · עד ${maxPrice} ₪` : ''})\n\n🔍 בודק את כל התאריכים ושולח לך מה הכי קרוב שמצאתי.\nאחר כך אודיע רק כשיימצא משהו קרוב יותר.`;
+      return `✅ <b>${name ? `${esc(name)} נוסף` : 'נוסף'} למעקב</b> (#${w.id} · ${what}${maxPrice ? ` · עד ${maxPrice} ₪` : ''})\n\n🔍 בודק את כל התאריכים ושולח לך מה הכי קרוב שמצאתי.\nאחר כך אודיע רק כשיימצא משהו קרוב יותר.`;
     },
     onSale: (url, q, ctx) => (onSale ? onSale(url, q, ctx) : saleUnavailable),
     onList: (from) => {
       const w = watches.list(from).filter((x) => !isPastUrl(db, x.url));
-      if (!w.length) return '📋 אין לך מופעים במעקב.\nשלח לי קישור למופע כדי להתחיל.';
+      if (!w.length) return '📋 <b>אין לך עדיין מופעים במעקב</b>\n\nכתוב לי שם של אמן ולחץ 👀 על המופע שמעניין אותך, או שלח קישור למופע.';
       return {
         text:
           '📋 <b>המופעים שלך במעקב:</b>\n\n' +
           w
-            .map((x) => `${x.hot ? '🔥' : '▫️'} <b>#${x.id}</b> <a href="${esc(x.url)}">${esc(short(x.url))}</a>${x.quantity ? ` · ${x.quantity} כרט'` : ''}${x.maxPrice ? ` · עד ${x.maxPrice} ₪` : ''}`)
-            .join('\n'),
-        buttons: w.slice(0, 8).map((x) => [
-          { text: `🔄 #${x.id}`, data: `chk:${x.id}` },
-          { text: x.hot ? `🐢 #${x.id}` : `🔥 #${x.id}`, data: `hot:${x.id}` },
-          { text: `🔕 #${x.id}`, data: `stop:${x.id}` },
-        ]),
+            .map((x) => `${x.hot ? '🔥' : '▫️'} <a href="${esc(x.url)}">${esc(x.name || short(x.url))}</a>${x.dates > 1 ? ` · ${x.dates} תאריכים` : ''}${x.bestRow ? ` · הכי קרוב: שורה ${x.bestRow}` : ''}${x.quantity ? ` · ${x.quantity} כרט'` : ''}${x.maxPrice ? ` · עד ${x.maxPrice} ₪` : ''}`)
+            .join('\n') +
+          '\n\nלחץ על מופע לבדיקה, מעקב צפוף, קנייה או הסרה:',
+        buttons: w.slice(0, 30).map((x) => [{ text: `${x.hot ? '🔥 ' : ''}${(x.name || short(x.url)).slice(0, 40)}`, data: `open:${x.id}` }]),
       };
     },
     onRemove: (id, from) => {
       const r = watches.remove(id, from);
-      return r ? `🔕 הוסר מהמעקב (#${r.id}):\n${esc(r.url)}` : 'אין מספר כזה ברשימה שלך. שלח /list.';
+      return r ? `🔕 הוסר מהמעקב: <b>${esc(r.name || r.url)}</b>` : 'אין מספר כזה ברשימה שלך. שלח /list.';
     },
     onCheck: () => {
-      if (running) return '⏳ סבב בדיקה כבר רץ.';
-      pending.push(() => runCycle({ force: true }));
-      return '🔍 בודק את כל המופעים עכשיו...';
+      if (running) return `⏳ סריקה כבר רצה${progress ? `: ${progress.done} מתוך ${progress.total} מופעים` : ''}. התוצאות נשלחות תוך כדי.`;
+      // במחשב ובשרת הסריקה רצה ברקע, כדי שקישור או חיפוש ששולחים באמצע ייענו מיד
+      const run = async () => {
+        await checkNews(true).catch((e) => log(`שגיאה בגוגל: ${e.message}`));
+        await runCycle({ force: true });
+        await notify('✅ <b>הסריקה הסתיימה</b>\nאם לא קיבלת הודעות באמצע, לא נמצא משהו חדש או קרוב יותר.', { urgent: false });
+      };
+      pending.push(mode === 'cloud' ? run : async () => void run().catch((e) => log(`שגיאה בסריקה: ${e.message}`)));
+      return '🔍 <b>סורק את כל הקופות ואת גוגל</b>\nזה לוקח בערך שעה. אשלח תוצאות תוך כדי, ובינתיים אפשר להמשיך לדבר איתי כרגיל.';
     },
     onStatus: () => statusText(),
     onSites: () => sitesText(db, cfg),
@@ -427,7 +520,7 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
           if (m) await notify(m.text, { to: from, buttons: m.buttons });
         });
       if (intlEnabled(cfg)) pending.push(() => abroadNow(kw, from));
-      return `⭐ <b>עוקב אחרי ${esc(kw)}</b>\nכשיעלה מופע חדש שלו באחד האתרים – אשלח לך הודעה מיד.\nאזהה אותו גם כשהשם כתוב באנגלית או בעברית (לפי הצליל).\n\n🔍 ${existing ? 'בודק אם יש לו הופעות קיימות...' : 'סורק עכשיו את האתרים לחפש הופעות קיימות (כמה דקות)...'}${intlEnabled(cfg) ? '\n🌍 בודק גם הופעות בחו"ל (Ticketmaster / SeatGeek)...' : ''}\n\nהרשימה שלך: /follows`;
+      return `⭐ <b>עוקב אחרי ${esc(kw)}</b>\nכשיעלה מופע חדש שלו באחד האתרים – אשלח לך הודעה מיד.\nאזהה אותו גם כשהשם כתוב באנגלית או בעברית (לפי הצליל).\n\n${existing ? '🔍 בודק אם יש לו הופעות קיימות...' : '🔍 סורק עכשיו את האתרים (כמה דקות)...'}${intlEnabled(cfg) ? '\n🌍 בודק גם הופעות בחו"ל (Ticketmaster / SeatGeek)...' : ''}`;
     },
     onAbroad: (artist, from) => {
       if (!artist) return 'כתוב שם אמן, למשל: <code>/abroad Coldplay</code>';
@@ -438,16 +531,79 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     onUnfollow: (kw, from) => (unfollow(db, from, kw) ? (save(db), `הפסקתי לעקוב אחרי ${esc(kw)}.`) : 'לא מצאתי את זה ברשימה שלך. שלח /follows.'),
     onFollows: (from) => {
       const f = followsOf(db, from);
-      return f.length ? '⭐ <b>אמנים שאתה עוקב אחריהם:</b>\n' + f.map((x) => `• ${esc(x.kw)}`).join('\n') + '\n\nלהסרה: <code>/unfollow שם</code>' : 'אתה לא עוקב אחרי אף אמן.\nלדוגמה: <code>/follow עומר אדם</code>';
+      const text = f.length ? '⭐ <b>אמנים שאתה עוקב אחריהם:</b>\n' + f.map((x) => `• ${esc(x.kw)}`).join('\n') + '\n\nלחיצה על שם מסירה אותו. להוספה: כתוב לי שם של אמן.' : '⭐ <b>אתה עוד לא עוקב אחרי אמן מסוים</b>\n\nכתוב לי שם, למשל <code>עומר אדם</code>, ולחץ ⭐.\nאחרי האמנים המובילים אני עוקב גם בלי זה: /stars';
+      const buttons = f.slice(0, 30).map((x) => [{ text: `❌ ${x.kw.slice(0, 40)}`, data: `unf:${shortId(db, `@${x.kw}`)}` }]);
+      save(db);
+      return { text, buttons };
+    },
+    /** שם של אמן בטקסט חופשי: מה יש בקופות, מה כתוב בגוגל, וכפתור למעקב. */
+    onSearch: (name, from) => {
+      const events = (db.catalog?.events || []).filter((e) => !isPastUrl(db, e.url) && matchesArtist(name, e.name));
+      const following = followsOf(db, from).some((f) => f.kw === name);
+      const buttons = [
+        ...events.slice(0, 6).map((e) => [{ text: `👀 מקומות: ${cleanName(e.name).slice(0, 34)}`, data: `w:${shortId(db, e.url)}` }]),
+        ...(following ? [] : [[{ text: `⭐ הודע לי על כל הופעה של ${name.slice(0, 24)}`, data: `fol:${shortId(db, `@${name}`)}` }]]),
+      ];
+      save(db);
+      pending.push(async () => {
+        const items = await newsAbout(name).catch((e) => (log(`שגיאה בגוגל: ${e.message}`), null));
+        if (!items?.length) await notify(items ? `🌐 בגוגל לא מצאתי הכרזות על הופעה של ${esc(name)} בחודש האחרון.` : '🌐 גוגל עמוס כרגע. נסה שוב בעוד כמה דקות.', { to: from });
+        else await notify(`🌐 <b>${esc(name)} בגוגל, מהחודש האחרון:</b>\n\n${formatNews(items)}`, { to: from });
+      });
+      if (intlEnabled(cfg)) pending.push(() => abroadNow(name, from));
+      const list = events.slice(0, 10).map((e) => `🎟️ <a href="${esc(e.url)}">${esc(cleanName(e.name))}</a>`).join('\n');
+      const none = db.catalog?.events?.length ? 'לא מצאתי עכשיו הופעות שלו בקופות שאני סורק.' : 'עוד לא סיימתי את הסריקה הראשונה של הקופות, אז אין לי מה להשוות.';
+      return { text: `🔍 <b>${esc(name)}</b>\n\n${list || none}\n\n${events.length ? 'לחץ 👀 ואמצא את המקומות הכי קרובים בכל התאריכים.' : following ? 'אתה כבר עוקב אחריו, ואודיע כשתעלה הופעה.' : 'לחץ ⭐ ואודיע לך ברגע שתעלה הופעה.'}\n🌐 בודק גם בגוגל...`, buttons };
+    },
+    onNew: () => {
+      const week = Date.now() - 7 * 86400000;
+      // מה שנמצא בסריקה הראשונה אי פעם הוא לא "חדש"
+      const first = Math.min(...Object.values(db.known || {}).map((t) => Date.parse(t)), Date.now());
+      const seed = Math.max(Date.parse(db.knownSeedAt || 0), first) + 60000;
+      const shows = (db.catalog?.events || []).filter((e) => {
+        const at = Date.parse(db.known?.[eventKey(e.url)] || 0);
+        return at > week && at > seed && wanted(e, db) && !isPastUrl(db, e.url);
+      });
+      const news = (db.news || []).filter((n) => n.foundAt > week).sort((a, b) => b.at - a.at);
+      const text = [
+        '🆕 <b>מה חדש השבוע</b>',
+        '',
+        `<b>בקופות${shows.length ? ` (${shows.length})` : ''}</b>`,
+        shows.length ? shows.slice(0, 15).map((e) => `🎟️ <a href="${esc(e.url)}">${esc(cleanName(e.name))}</a>`).join('\n') : 'לא עלו מופעים חדשים מאז הסריקה הראשונה.',
+        '',
+        `<b>בגוגל${news.length ? ` (${news.length})` : ''}</b>`,
+        news.length ? formatNews(news.slice(0, 15)) : 'עוד לא מצאתי הכרזות.',
+      ].join('\n');
+      const buttons = shows.slice(0, 5).map((e) => [{ text: `👀 ${cleanName(e.name).slice(0, 36)}`, data: `w:${shortId(db, e.url)}` }]);
+      return { text, buttons };
+    },
+    /** קישור RSS של Google Alerts → מקור קבוע נוסף. */
+    onFeed: (url, from) => {
+      db.feeds ||= [];
+      if (db.feeds.some((f) => f.url === url)) return 'ההתראה הזאת כבר מחוברת.';
+      db.feeds.push({ url, owner: from });
+      save(db);
+      pending.push(() => checkNews(true));
+      return '🌐 <b>ההתראה מגוגל חוברה</b>\nכל תוצאה חדשה שגוגל תמצא תישלח אליך לכאן.';
     },
     onButton: (action, id, from) => {
+      if (action === 'fol' || action === 'unf') {
+        const name = linkFor(db, id)?.replace(/^@/, '');
+        if (!name) return 'הכפתור ישן מדי. כתוב לי את שם האמן שוב.';
+        return action === 'fol' ? handlers(pending).onFollow(name, from) : handlers(pending).onUnfollow(name, from);
+      }
       if (action === 'cancel') return onCancel ? onCancel(id) : 'אין הזמנה פתוחה.';
       if (action === 'w') {
         const url = linkFor(db, id);
-        return url ? handlers(pending).onWatch(url, null, { from }) : 'הקישור כבר לא זמין – שלח אותו שוב.';
+        const known = db.catalog?.events?.find((e) => e.url === url || eventKey(e.url) === eventKey(url));
+        return url ? handlers(pending).onWatch(url, null, { from, name: known && !isAddress(known.name) ? onlyName(known.name) : undefined }) : 'הקישור כבר לא זמין – שלח אותו שוב.';
       }
       const w = watches.get(id);
       if (!w) return 'המופע הזה כבר לא במעקב.';
+      if (action === 'open') {
+        const info = [w.dates > 1 ? `📅 ${w.dates} תאריכים` : '', w.bestRow ? `🎯 הכי קרוב כרגע: שורה ${w.bestRow}` : '', w.hot ? '🔥 במעקב צפוף' : ''].filter(Boolean).join('\n');
+        return { text: `🎟️ <b>${esc(w.name || short(w.url))}</b>${info ? `\n${info}` : ''}`, buttons: buttonsFor({ watchId: w.id, url: w.url }) };
+      }
       if (action === 'stop') return handlers(pending).onRemove(id, from);
       if (action === 'chk') {
         pending.push(() => checkNow(watchEvent(cfg, w)));
@@ -475,5 +631,5 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     },
   });
 
-  return { checkNow, runCycle, checkHot, heartbeat, statusText, handlers, isRunning: () => running };
+  return { checkNow, runCycle, checkHot, checkNews, heartbeat, statusText, handlers, isRunning: () => running };
 }

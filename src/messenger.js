@@ -15,12 +15,12 @@ export function createMessenger(cfg, db) {
   db.outbox ||= [];
 
   /** notify(text) – דחוף לכולם. notify(text, { to, urgent:false, buttons }) */
-  async function notify(text, { to, urgent = true, buttons } = {}) {
+  async function notify(text, { to, urgent = true, buttons, keyboard } = {}) {
     if (!urgent && inQuietHours(cfg.quietHours, israelNow().hour)) {
       db.outbox.push({ text, to: to || null });
       return;
     }
-    await sendTelegram(cfg.telegram, text, to, { buttons }).catch((e) => log(`שגיאת טלגרם: ${e.message}`));
+    await sendTelegram(cfg.telegram, text, to, { buttons, keyboard }).catch((e) => log(`שגיאת טלגרם: ${e.message}`));
   }
 
   /** שולח את מה שהצטבר בשעות השקט (נקרא מדי פעם). */

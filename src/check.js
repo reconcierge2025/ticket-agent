@@ -33,6 +33,7 @@ export async function checkEvent(browser, event, ctx) {
   try {
     const data = adapter.prepare?.(page) || {};
     await page.goto(event.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    const unnamed = isAddress(event.name);
     event = await withSiteName(page, event);
 
     if (await inQueue(page, cfg.queue)) {
@@ -51,6 +52,8 @@ export async function checkEvent(browser, event, ctx) {
       const known = data.dates || (listed.length && listed.every((p) => p.when) ? listed.map((p) => p.when) : structured);
       noteDates(db, event.url, known);
       for (const p of listed) noteDates(db, p.url, [p.when]);
+      // כשלא ידענו את השם – השם שהאתר נותן למופע עדיף על כותרת הדף
+      if (unnamed && listed[0]?.name) event = { ...event, name: listed[0].name };
       const perfs = listed.filter((p) => !isPast(isoDate(p.when)));
       await page.close();
       closed = true;
@@ -59,8 +62,7 @@ export async function checkEvent(browser, event, ctx) {
       const all = [];
       for (const p of perfs) {
         try {
-          const name = p.name && /^[\w.-]+\.[a-z]{2,}\//i.test(event.name) ? p.name : event.name;
-          all.push(await checkEvent(browser, { ...event, name, url: p.url, expanded: true, date: p.label }, ctx));
+          all.push(await checkEvent(browser, { ...event, url: p.url, expanded: true, date: p.label }, ctx));
         } catch (e) {
           log(`  שגיאה ב-${p.label}: ${e.message.split('\n')[0]}`);
         }
@@ -182,9 +184,11 @@ export async function runLive(event, { cfg, db, notify }) {
   return { status: 'ready', page, options, best };
 }
 
+const isAddress = (name) => /^[\w.-]+\.[a-z]{2,}\//i.test(name);
+
 /** אם לאירוע אין שם (רק כתובת) – לוקח את שם המופע מכותרת הדף. */
 async function withSiteName(page, event) {
-  if (!/^[\w.-]+\.[a-z]{2,}\//i.test(event.name)) return event;
+  if (!isAddress(event.name)) return event;
   let title = (await page.title().catch(() => '')).split(/ כרטיסים|\s[|–-]\s/)[0].trim();
   // כותרת כללית של האתר ("כרטיסים להופעות") → שם המופע מהכותרת הראשית בדף
   if (!title || /^(כרטיסים|tickets?\b|קופת|ticketmaster)/i.test(title)) {

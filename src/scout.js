@@ -25,7 +25,7 @@ export function unfollow(db, owner, kw) {
 export const followsOf = (db, owner) => (db.follows || []).filter((f) => f.owner === owner);
 
 /** מזהה קצר לקישור (לכפתורים – טלגרם מגביל ל-64 תווים). */
-function shortId(db, url) {
+export function shortId(db, url) {
   db.links ||= {};
   const existing = Object.entries(db.links).find(([, u]) => u === url);
   if (existing) return existing[0];
@@ -48,6 +48,7 @@ export async function announceNewShows(db, cfg, found, notify, skipKeys = new Se
   const firstRun = !db.knownSeeded;
   for (const e of found) db.known[eventKey(e.url)] ||= new Date().toISOString();
   db.knownSeeded = true;
+  if (firstRun) db.knownSeedAt = new Date().toISOString();
   if (firstRun || !fresh.length) return [];
 
   const nameOf = (e) => e.name.split(': ').slice(1).join(': ') || e.name;
@@ -66,7 +67,7 @@ export async function announceNewShows(db, cfg, found, notify, skipKeys = new Se
       `🆕 <b>עלו ${fresh.length} מופעים חדשים</b>\n\n` +
         fresh.slice(0, 12).map((e) => `🎟️ <a href="${esc(e.url)}">${esc(nameOf(e).slice(0, 60))}</a>`).join('\n') +
         (fresh.length > 12 ? `\nועוד ${fresh.length - 12}...` : '') +
-        '\n\n💡 <code>/follow שם אמן</code> – ואודיע לך אישית כשעולה לו מופע.',
+        '\n\n💡 כתוב לי שם של אמן ולחץ ⭐, ואודיע לך אישית כשעולה לו מופע.',
       { urgent: false, buttons: fresh.slice(0, 5).map((e) => [{ text: `👀 עקוב: ${nameOf(e).slice(0, 28)}`, data: `w:${shortId(db, e.url)}` }]) }
     );
   }

@@ -41,6 +41,7 @@ await agent.checkHot();
 const due = !db.lastCycle || Date.now() - Date.parse(db.lastCycle) >= ((cfg.checkEveryMinutes ?? 60) - 5) * 60000;
 if (due && !forced) await agent.runCycle();
 else log(due ? 'דילוג על סבב מלא – רצה בדיקה שביקשת' : 'עוד לא הגיע זמן הסבב המלא');
+await agent.checkNews().catch((e) => log(`שגיאה בגוגל: ${e.message}`));
 await agent.heartbeat();
 await flush();
 save(db);

@@ -13,12 +13,27 @@ export function isConfigured(tg) {
 }
 
 export async function api(tg, method, body) {
-  const res = await fetch(`https://api.telegram.org/bot${tg.botToken}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const json = await res.json();
+  // הודעה לא הולכת לאיבוד בגלל ניתוק רגעי: עד 5 ניסיונות (getUpdates ממילא חוזר לבד)
+  const tries = method === 'getUpdates' ? 1 : 5;
+  let json;
+  for (let n = 1; ; n++) {
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${tg.botToken}/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(60000),
+      });
+      json = await res.json();
+    } catch (e) {
+      if (n >= tries) throw e;
+      await new Promise((r) => setTimeout(r, n * 3000));
+      continue;
+    }
+    const wait = json.parameters?.retry_after; // טלגרם ביקשה להאט
+    if (!wait || n >= tries) break;
+    await new Promise((r) => setTimeout(r, (wait + 1) * 1000));
+  }
   if (!json.ok) throw new Error(`Telegram ${method}: ${json.description}`);
   return json.result;
 }
@@ -29,13 +44,14 @@ const stripTags = (t) => t.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace
  * שולח לכל האנשים שברשימה (או לאחד מסוים אם ניתן `to`). אם ה-HTML נשבר – שולח כטקסט רגיל.
  * buttons: [[{ text, data }]] – כפתורים מתחת להודעה (data עד 64 תווים).
  */
-export async function sendTelegram(tg, text, to, { buttons } = {}) {
+export async function sendTelegram(tg, text, to, { buttons, keyboard } = {}) {
   if (!isConfigured(tg)) {
     console.log('[telegram לא מוגדר] ההודעה הייתה:\n' + stripTags(text));
     return;
   }
-  const reply_markup = markup(buttons);
-  for (const id of to ? [to] : chatIds(tg)) {
+  const parts = splitMessage(text);
+  for (const id of to ? [to] : chatIds(tg)) for (const [i, text] of parts.entries()) {
+    const reply_markup = i < parts.length - 1 ? undefined : markup(buttons) || (keyboard ? MENU : undefined);
     try {
       await api(tg, 'sendMessage', { chat_id: id, text, parse_mode: 'HTML', disable_web_page_preview: true, reply_markup });
     } catch (e) {
@@ -43,6 +59,27 @@ export async function sendTelegram(tg, text, to, { buttons } = {}) {
       await api(tg, 'sendMessage', { chat_id: id, text: stripTags(text), disable_web_page_preview: true, reply_markup });
     }
   }
+}
+
+/** תפריט קבוע בתחתית הצ'אט – בלי צורך לזכור פקודות. */
+export const MENU = {
+  keyboard: [['📋 המעקב שלי', '⭐ האמנים שלי'], ['🆕 מה חדש', '🔄 סרוק עכשיו'], ['📊 מצב', '❓ עזרה']],
+  resize_keyboard: true,
+  is_persistent: true,
+  input_field_placeholder: 'שם של אמן או קישור למופע',
+};
+
+/** טלגרם מגביל הודעה ל-4096 תווים: מפצלים בין פסקאות, ואם צריך בין שורות. */
+export function splitMessage(text, max = 3900) {
+  const len = (s) => stripTags(s).length;
+  if (len(text) <= max) return [text];
+  const out = [''];
+  for (const block of text.split('\n\n').flatMap((b) => (len(b) > max ? b.split('\n') : [b]))) {
+    const cur = out[out.length - 1];
+    if (cur && len(cur) + len(block) + 2 > max) out.push(block);
+    else out[out.length - 1] = cur ? `${cur}\n\n${block}` : block;
+  }
+  return out;
 }
 
 const markup = (buttons) =>
@@ -69,10 +106,23 @@ export async function sendPhoto(tg, png, caption, to, { buttons } = {}) {
   }
 }
 
-const byQuantity = (opts) => {
+/** [2,3,4,5] → "2–5" · [2,4] → "2, 4" */
+const range = (qs) => {
+  const s = [...new Set(qs)].sort((a, b) => a - b);
+  return s.length > 1 && s[s.length - 1] - s[0] === s.length - 1 ? `${s[0]}–${s[s.length - 1]}` : s.join(', ');
+};
+/** אותה שורה באותו גוש לכמה כמויות = שורה אחת בהודעה. מחזיר [{ qs, o }] מהקרוב לרחוק. */
+function compact(options) {
   const m = new Map();
-  for (const o of opts) m.set(o.quantity, [...(m.get(o.quantity) || []), o]);
-  return [...m].sort((a, b) => a[0] - b[0]);
+  for (const o of [...options].sort((a, b) => a.quantity - b.quantity)) {
+    const k = `${o.section}|${o.row}`;
+    m.set(k, { qs: [...(m.get(k)?.qs || []), o.quantity], o: { ...o, previous: o.previous || m.get(k)?.o.previous } });
+  }
+  return [...m.values()].sort((a, b) => rowNum(a.o.row) - rowNum(b.o.row) || b.qs.length - a.qs.length);
+}
+const priceOf = (o) => {
+  const p = o.prices?.find(Boolean);
+  return p ? ` · ${o.currency && o.currency !== '₪' ? `${o.currency}${p}` : `${p} ₪`}` : '';
 };
 
 const header = (event) => {
@@ -92,17 +142,31 @@ export function formatReport(event, options, { improvedOnly = false, targetRow =
   }
   const upgrade = improvedOnly && options.some((o) => o.previous);
   const lines = [...header(event), '', upgrade ? '⬆️ <b>נמצאו מקומות קרובים יותר!</b>' : '🏆 <b>המקומות הכי קרובים שמצאתי:</b>'];
-  for (const [q, opts] of byQuantity(options)) {
-    lines.push('', `👥 <b>${q} כרטיסים צמודים</b>`);
-    for (const o of [...opts].sort((a, b) => rowNum(a.row) - rowNum(b.row))) {
-      const mark = rowNum(o.row) <= targetRow ? '🎯' : '▫️';
-      const was = o.previous ? ` <i>(היה שורה ${esc(o.previous.row)})</i>` : '';
-      lines.push(`${mark} ${esc(describe(o))}${was}`);
-    }
+  for (const { qs, o } of compact(options)) {
+    const mark = rowNum(o.row) <= targetRow ? '🎯' : '▫️';
+    const was = o.previous ? ` <i>(היה שורה ${esc(o.previous.row)})</i>` : '';
+    lines.push('', `${mark} <b>${esc(describe(o))}</b>${was}`, `     👥 ל-${range(qs)} כרטיסים צמודים`);
   }
   lines.push('', `🎯 = שורה 1–${targetRow}`, link(event.url));
   if (!upgrade) lines.push('', 'אמשיך לבדוק כל שעה ואודיע רק אם יימצא משהו קרוב יותר.');
   return lines.join('\n');
+}
+
+/** מופע עם הרבה תאריכים = הודעה אחת: התאריכים הטובים ביותר, מהשורה הקרובה לרחוקה. */
+export function formatDates(name, parts, { targetRow = 4, improvedOnly = false, max = 10 } = {}) {
+  const rows = parts
+    .map((p) => ({ p, best: compact(improvedOnly ? p.improved : p.options)[0] }))
+    .filter((x) => x.best)
+    .sort((a, b) => rowNum(a.best.o.row) - rowNum(b.best.o.row));
+  const head = [`🎟️ <b>${esc(name.split(': ').slice(1).join(': ') || name)}</b>`];
+  if (!rows.length) return [...head, '', `😕 בדקתי ${parts.length} תאריכים, ואין כרגע מקומות צמודים פנויים.`, 'אבדוק שוב כל שעה ואודיע ברגע שיימצא משהו.'].join('\n');
+  head.push(improvedOnly ? `⬆️ <b>מקומות חדשים או קרובים יותר ב-${rows.length} תאריכים</b>` : `📅 בדקתי ${parts.length} תאריכים. אלה הכי קרובים לבמה:`);
+  for (const { p, best } of rows.slice(0, max)) {
+    head.push('', `${rowNum(best.o.row) <= targetRow ? '🎯' : '▫️'} <a href="${esc(p.event.url)}">${esc(p.event.date || 'לעמוד המופע')}</a>`, `     שורה ${esc(best.o.row)} · ${esc(best.o.section)}${esc(priceOf(best.o))} · ל-${range(best.qs)} יחד`);
+  }
+  if (rows.length > max) head.push('', `ועוד ${rows.length - max} תאריכים עם מקומות רחוקים יותר.`);
+  head.push('', `🎯 = שורה 1–${targetRow}. לחיצה על תאריך פותחת את מפת המושבים.`);
+  return head.join('\n');
 }
 
 /** הודעה לאתר בלי מקומות מסומנים: זמינות ומחיר. */
@@ -146,12 +210,12 @@ export function formatDigest(results, targetRow = 4) {
     const title = (name.split(': ').slice(1).join(': ') || name).split(/ · \d{1,2}\.\d{1,2} /)[0];
     lines.push('', `🎟️ <b>${esc(title)}</b>`);
     for (const { r, best } of dates.slice(0, 2)) {
-      lines.push(`📅 <a href="${esc(r.event.url)}">${esc(r.event.date || 'לעמוד המופע')}</a>`, ...best.map(([q, o]) => `   👥 ${q}: ${esc(o.section)} · שורה ${esc(o.row)}`));
+      lines.push(`📅 <a href="${esc(r.event.url)}">${esc(r.event.date || 'לעמוד המופע')}</a>`, ...compact(best.map(([, o]) => o)).slice(0, 2).map(({ qs, o }) => `     שורה ${esc(o.row)} · ${esc(o.section)}${esc(priceOf(o))} · ל-${range(qs)} יחד`));
     }
     if (dates.length > 2) lines.push(`   ועוד ${dates.length - 2} תאריכים עם מקומות קרובים`);
   }
   if (shows.size > 12) lines.push('', `ועוד ${shows.size - 12} מופעים...`);
-  lines.push('', '💡 למעקב צמוד אחרי מופע – שלח לי את הקישור שלו.');
+  lines.push('', '💡 לחץ 👀 ואעקוב אחרי המופע בשבילך.');
   return lines.join('\n');
 }
 

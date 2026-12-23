@@ -152,10 +152,12 @@ if (args.includes('--once')) {
   setInterval(drain, 2000);
   setInterval(safe(() => agent.runCycle()), (cfg.checkEveryMinutes ?? 60) * 60000);
   setInterval(safe(() => agent.checkHot()), (cfg.hotEveryMinutes ?? 3) * 60000);
+  setInterval(safe(() => agent.checkNews()), 10 * 60000);
+  setTimeout(safe(() => agent.checkNews()), 20000);
   setInterval(safe(async () => (await agent.heartbeat(), await flush(), save(db))), 5 * 60000);
   if (!SERVER) setInterval(saleTick, 20000);
   safe(() => agent.runCycle())();
-  notify(`🟢 <b>סוכן הכרטיסים פועל</b> (${SERVER ? 'שרת – פועל 24/7' : 'מחשב – כולל מצב קנייה'})\nשלח /help לרשימת פקודות.`);
+  notify(`🟢 <b>סוכן הכרטיסים פועל</b> (${SERVER ? 'שרת – פועל 24/7' : 'מחשב – כולל מצב קנייה'})\nכתוב לי שם של אמן, או שלח קישור למופע 👇`, { keyboard: true });
   // ב-Railway בלי Volume כל עדכון גרסה מוחק את רשימת המעקב – מזהירים
   if (SERVER && process.env.RAILWAY_ENVIRONMENT_NAME !== undefined && !process.env.RAILWAY_VOLUME_MOUNT_PATH) {
     notify(
