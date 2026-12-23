@@ -11,6 +11,11 @@ export const STARS_IL = [
   'דודו טסה', 'שירי מימון', 'אנה זק', 'עמיר בניון', 'גידי גוב', 'מתי כספי', 'טונה', 'פלד', 'יהודית רביץ', 'מוש בן ארי',
 ].map((name) => ({ name, region: 'il' }));
 
+/** סטנדאפ: רק אלה נכנסים לסריקה ולהתראות. מוסיפים או מסירים שם כאן, או עם /follow. */
+export const STANDUP_TOP = [
+  'בן בן ברוך', 'שחר חסון', 'אורי חזקיה', 'אודי כגן', 'עדי אשכנזי', 'אדיר מילר', 'נדב אבקסיס',
+].map((name) => ({ name, region: 'standup' }));
+
 /** מילים שאם מופיעות – זה לא האמן (Pink ≠ Pink Floyd, וגם לא מופעי מחווה). */
 const NOT = {
   Pink: ['floyd', 'פלויד'],
@@ -33,7 +38,7 @@ export const STARS_WORLD = [
   ['Iron Maiden', 'איירון מיידן'], ['Linkin Park', 'לינקין פארק'], ['Oasis', 'אואזיס'], ['Celine Dion', 'סלין דיון'], ['Eminem', 'אמינם'],
 ].map(([name, he]) => ({ name, he, region: 'world', ...(NOT[name] ? { not: NOT[name] } : {}) }));
 
-export const STARS = [...STARS_IL, ...STARS_WORLD];
+export const STARS = [...STARS_IL, ...STANDUP_TOP, ...STARS_WORLD];
 
 const plainWords = (s) => ` ${String(s).toLowerCase().replace(/["'״׳’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
 
@@ -61,6 +66,9 @@ export function starsText() {
     '',
     `🇮🇱 <b>ישראל (${STARS_IL.length}):</b>`,
     STARS_IL.map((s) => s.name).join(' · '),
+    '',
+    `🎤 <b>סטנדאפ – רק הטופ (${STANDUP_TOP.length}):</b>`,
+    STANDUP_TOP.map((s) => s.name).join(' · '),
     '',
     `🌍 <b>בעולם (${STARS_WORLD.length}):</b>`,
     STARS_WORLD.map((s) => s.name).join(' · '),

@@ -272,3 +272,27 @@ test('עברית בחלון CMD: הופכים רק לתצוגה, מספרים ו
   assert.equal(forConsole('[23.12.2026, 15:26:42] הבוט פעיל'), '[23.12.2026, 15:26:42] ליעפ טובה');
   assert.equal(forConsole(`${'אבג '.repeat(30)}סוף`, 60).split('\n')[0].includes('ףוס'), false); // ההתחלה בשורה הראשונה
 });
+
+test('סינון: זמרים כן, סטנדאפ רק הטופ, ומי שעוקבים אחריו תמיד', async () => {
+  const { wanted, unwantedCategory } = await import('../src/taste.js');
+  const comy = (name) => ({ name: `קופת ת"א: המופע של ${name}`, url: 'https://tickets.comy.co.il/booking/features/1', discovered: true });
+  for (const n of ['בן בן ברוך', 'אורי חזקיה', 'שחר חסון', 'אודי כגן']) assert.equal(wanted(comy(n)), true, n);
+  for (const n of ['דניאל חן', 'במה פתוחה בהנחיית דניאל כהן - קומדי בר', 'חן מזרחי', 'גיתית פישר', 'ארז בירנבוים']) assert.equal(wanted(comy(n)), false, n);
+  assert.equal(wanted(comy('דניאל חן'), { follows: [{ kw: 'דניאל חן' }] }), true);
+  const kupat = (name) => ({ name: `קופת ת"א: ${name}`, url: 'https://tickets.kupat.co.il/booking/features/2', discovered: true });
+  for (const n of ['שלמה ארצי', 'אדיר גץ', 'כנסיית השכל', 'Robbie Williams']) assert.equal(wanted(kupat(n)), true, n);
+  assert.equal(wanted(kupat('היומן - מחזמר')), false);
+  assert.equal(unwantedCategory(kupat('Grand Hotel Victoria'), 'מחול'), true);
+  assert.equal(unwantedCategory(kupat('שלמה ארצי'), 'מיינסטרים'), false);
+  assert.equal(unwantedCategory({ ...kupat('x'), discovered: false }, 'מחול'), false); // קישור שנשלח לבוט
+});
+
+test('הודעת סריקה: מופע עם הרבה תאריכים תופס מקום אחד', async () => {
+  const { formatDigest } = await import('../src/telegram.js');
+  const r = (name, i) => ({ event: { name, url: `https://x/${name}/${i}`, date: `תאריך ${i}` }, improved: [{ quantity: 2, zone: 'אולם', section: 'אולם', row: '2', seats: [1, 2], prices: [100] }] });
+  const t = formatDigest([...Array.from({ length: 41 }, (_, i) => r('א: אודי', i)), r('א: שלמה ארצי · 31.12 חמישי 21:00 היכל', 1)], 4);
+  assert.match(t, /2 מופעים/);
+  assert.match(t, /ועוד 39 תאריכים/);
+  assert.match(t, /<b>שלמה ארצי<\/b>/);
+  assert.ok(t.length < 4000);
+});

@@ -24,7 +24,7 @@ async function linksOf(browser, url) {
       textLength: await page.evaluate(() => document.body?.innerText?.length || 0).catch(() => 0),
     };
     const links = await page.$$eval('a[href]', (els) =>
-      els.map((a) => ({ url: a.href.split('#')[0], text: (a.innerText || a.title || a.querySelector('img')?.alt || '').trim().replace(/\s+/g, ' ') }))
+      els.map((a) => ({ url: a.href.split('#')[0], text: (a.innerText || a.title || (a.querySelector('img')?.alt || '').replace(/^(תמונה ללא תיאור|Spot Light Image)$/i, '') || '').trim().replace(/\s+/g, ' ') }))
     );
     // שם האמן מהכותרת הראשית של העמוד (בעמוד אמן, הקישורים לתאריכים מכילים רק תאריך ואולם)
     links.heading = await page
@@ -129,7 +129,8 @@ export async function discover(browser, cfg) {
       // scoutOnly: אתר שמשמש רק למציאת אתרי כרטיסים חדשים (למשל אינדקס כמו טיקצ'אק LIVE)
       const list = site.scoutOnly ? [] : [...byEvent.values()].slice(0, site.maxEvents ?? 60);
       for (const [url, text] of list) {
-        events.push(resolveEvent(cfg, { name: `${site.name}: ${text || url}`.slice(0, 120), url, discovered: true }));
+        events.push(resolveEvent(cfg, { // בלי שם בעמוד הראשי – הכתובת, והשם האמיתי נלקח מעמוד המופע
+          name: text ? `${site.name}: ${text}`.slice(0, 120) : url.replace(/^https?:\/\/(www\.)?/, ''), url, discovered: true }));
       }
       log(`  ${site.name}: נמצאו ${list.length} מופעים`);
     } catch (e) {

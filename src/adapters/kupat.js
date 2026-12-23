@@ -30,6 +30,7 @@ export async function listPerformances(page, event, data) {
   const u = new URL(page.url());
   const feature = u.pathname.match(/features\/(\d+)/)[1];
   const mine = (data.presentations.presentations || []).filter((p) => String(p.featureId) === feature);
+  data.category = mine[0]?.featureCategoryName || '';
   data.dates = mine.map((p) => p.dateTime); // כולל תאריכים שאזלו – כדי לדעת מתי האירוע נגמר
   return mine
     .filter((p) => !p.soldout)

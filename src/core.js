@@ -10,6 +10,7 @@ import { announceNewShows, announceStars, probeNewSites, follow, unfollow, follo
 import { starsText, STARS } from './artists.js';
 import { intlEnabled, searchArtistAbroad, diffShows, formatChanges, formatExisting } from './intl.js';
 import { formatSubChanges, formatSubList } from './adapters/tickchak.js';
+import { wanted } from './taste.js';
 import { discover, eventKey, explainEmpty } from './discover.js';
 import * as watches from './watches.js';
 import { purgePast, isPastUrl } from './past.js';
@@ -209,13 +210,15 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     // אין מה לבדוק בדפדפן – לא מפעילים אותו בכלל
     const browser = mine.length || discoverDue ? await launchScanner(cfg) : null;
     try {
-      const found = discoverDue ? await discover(browser, cfg) : [];
+      const all = discoverDue ? await discover(browser, cfg) : [];
+      const found = all.filter((e) => wanted(e, db)); // זמרים + טופ הסטנדאפ
+      if (all.length > found.length) log(`סוננו ${all.length - found.length} מופעים (סטנדאפ שלא בטופ, הצגות וכדומה)`);
       if (discoverDue) {
         for (const site of (cfg.sites || []).filter((s) => s.listUrl && s.enabled !== false && !s.scoutOnly)) {
-          const n = found.filter((e) => e.name.startsWith(`${site.name}:`)).length;
+          const n = all.filter((e) => e.name.startsWith(`${site.name}:`)).length;
           track(`סריקה: ${site.name}`, n > 0, n ? null : explainEmpty(site.listUrl));
         }
-        saveCatalog(db, found);
+        saveCatalog(db, all); // הקטלוג מלא, כדי ש-/follow ימצא כל אחד
         db.lastDiscovery = new Date().toISOString();
         // אמנים מובילים (גם הופעות קיימות) – ואז "מופעים חדשים" בלי מה שכבר דווח כאן
         const starShows = await announceStars(db, cfg, found, notify).catch((e) => (log(`שגיאה באמנים מובילים: ${e.message}`), []));

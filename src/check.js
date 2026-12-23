@@ -7,6 +7,7 @@ import { siteFor } from './sites.js';
 import { inQueue, waitThroughQueue } from './queue.js';
 import { getBuyContext } from './browser.js';
 import { log } from './config.js';
+import { unwantedCategory } from './taste.js';
 import { isoDate, isPast, noteDates, pageDates } from './past.js';
 
 const SITE_ADAPTERS = ['kupat', 'ticketmaster', 'bravo', 'leaan', 'ticketnetwork', 'tickchak'];
@@ -53,6 +54,7 @@ export async function checkEvent(browser, event, ctx) {
       const perfs = listed.filter((p) => !isPast(isoDate(p.when)));
       await page.close();
       closed = true;
+      if (unwantedCategory(event, data.category, db)) return { event, status: `לא מוזיקה (${data.category})`, parts: [], options: [], improved: [] };
       log(`  ${event.name}: ${perfs.length} תאריכים`);
       const all = [];
       for (const p of perfs) {

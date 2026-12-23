@@ -136,18 +136,21 @@ export function formatDigest(results, targetRow = 4) {
       return { ...x, best: [...best].sort((a, b) => a[0] - b[0]), top: Math.min(...x.good.map((o) => rowNum(o.row))) };
     })
     .sort((a, b) => a.top - b.top);
+  // מופע אחד = שורה אחת בהודעה: עד 2 התאריכים הכי טובים, והשאר נספרים
+  const shows = new Map();
+  for (const x of rows) shows.set(x.r.event.name, [...(shows.get(x.r.event.name) || []), x]);
   if (!rows.length) return null;
-  const lines = [`📰 <b>סריקה כללית – ${rows.length} מופעים עם מקומות בשורות 1–${targetRow}</b>`];
-  for (const { r, best } of rows.slice(0, 12)) {
-    const [, ...rest] = r.event.name.split(': ');
-    lines.push(
-      '',
-      `🎟️ <b>${esc(rest.join(': ') || r.event.name)}</b>${r.event.date ? ` · ${esc(r.event.date)}` : ''}`,
-      ...best.map(([q, o]) => `   👥 ${q}: ${esc(o.section)} · שורה ${esc(o.row)}`),
-      `   <a href="${esc(r.event.url)}">לעמוד המופע</a>`
-    );
+  const lines = [`📰 <b>סריקה כללית – ${shows.size} מופעים עם מקומות בשורות 1–${targetRow}</b>`];
+  for (const [name, dates] of [...shows].slice(0, 12)) {
+    // בשם מהאתר מופיעים גם תאריך ואולם של מופע אחד – כאן מספיק שם האמן
+    const title = (name.split(': ').slice(1).join(': ') || name).split(/ · \d{1,2}\.\d{1,2} /)[0];
+    lines.push('', `🎟️ <b>${esc(title)}</b>`);
+    for (const { r, best } of dates.slice(0, 2)) {
+      lines.push(`📅 <a href="${esc(r.event.url)}">${esc(r.event.date || 'לעמוד המופע')}</a>`, ...best.map(([q, o]) => `   👥 ${q}: ${esc(o.section)} · שורה ${esc(o.row)}`));
+    }
+    if (dates.length > 2) lines.push(`   ועוד ${dates.length - 2} תאריכים עם מקומות קרובים`);
   }
-  if (rows.length > 12) lines.push('', `ועוד ${rows.length - 12} מופעים...`);
+  if (shows.size > 12) lines.push('', `ועוד ${shows.size - 12} מופעים...`);
   lines.push('', '💡 למעקב צמוד אחרי מופע – שלח לי את הקישור שלו.');
   return lines.join('\n');
 }
