@@ -335,3 +335,17 @@ test('נוחות: כפתורי תפריט, שם אמן חופשי, הודעות 
   assert.match(t, /ועוד 31 תאריכים/);
   assert.equal((formatReport({ name: 'א: ב', url: 'https://x' }, [o(2, '3'), o(3, '3')]).match(/שורה 3/g) || []).length, 1);
 });
+
+test('גוגל עמוס: עוצרים, וממשיכים מאותו מקום בסבב הבא', async () => {
+  const { scanNews } = await import('../src/news.js');
+  const db = {};
+  let n = 0;
+  const urls = [];
+  const fetchFn = async (u) => (urls.push(u), ++n === 5 ? { ok: false, status: 429 } : { ok: true, text: async () => '' });
+  await scanNews(db, async () => {}, { fetchFn, pause: 0 });
+  assert.equal(n, 5);
+  assert.equal(db.newsNext, 4);
+  await scanNews(db, async () => {}, { fetchFn, pause: 0 });
+  assert.equal(urls[5], urls[4]); // מתחילים מהחיפוש שנעצר
+  assert.equal(db.newsNext, 0);
+});

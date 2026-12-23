@@ -96,15 +96,20 @@ export async function newsAbout(artist, { fetchFn = fetch } = {}) {
 export const formatNews = (items) => items.map(line).join('\n');
 
 /** סבב מלא בגוגל: שולח רק ידיעות שעוד לא נשלחו. מחזיר כמה חדשות נמצאו. */
-export async function scanNews(db, notify, { fetchFn = fetch, now = Date.now(), pause = 1200 } = {}) {
+export async function scanNews(db, notify, { fetchFn = fetch, now = Date.now(), pause = 4000 } = {}) {
   db.news = (db.news || []).filter((n) => now - n.foundAt < 30 * DAY);
   const general = [];
   const personal = new Map(); // מי → ידיעות
   let failed = 0;
   const jobs = [...queries(db).map((q) => ({ ...q, url: newsUrl(`${q.q} when:7d`) })), ...(db.feeds || []).map((f) => ({ url: f.url, feed: f }))];
   // מעקבים אישיים קודם, כדי שידיעה על אמן שלך תגיע אליך כהתראה אישית
-  jobs.sort((a, b) => Number(!!b.follow) - Number(!!a.follow));
-  for (const j of jobs) {
+  // והשאר ממשיכים מהמקום שבו גוגל עצרה אותנו בסבב הקודם
+  const mine = jobs.filter((j) => j.follow || j.feed);
+  const rest = jobs.filter((j) => !j.follow && !j.feed);
+  const from = (db.newsNext || 0) % (rest.length || 1);
+  const order = [...mine, ...rest.slice(from), ...rest.slice(0, from)];
+  db.newsNext = 0;
+  for (const j of order) {
     let items = [];
     try {
       items = await read(j.url, fetchFn);
@@ -112,7 +117,8 @@ export async function scanNews(db, notify, { fetchFn = fetch, now = Date.now(), 
       failed++;
       // גוגל ביקשה להאט – עוצרים, וממשיכים בסבב הבא במקום להציק
       if (e.busy) {
-        log('  [גוגל] עמוס כרגע, אמשיך בסבב הבא');
+        db.newsNext = Math.max(0, rest.indexOf(j));
+        log('  [גוגל] עמוס כרגע, אמשיך מכאן בסבב הבא');
         break;
       }
       log(`  [גוגל] ${j.feed ? 'התראה' : j.q.slice(0, 40)}: ${e.message}`);
