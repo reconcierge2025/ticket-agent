@@ -15,13 +15,15 @@ try { Wait-Process -Id ${process.pid} } catch {}
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   });
-  let ok = false;
-  child.stdout.on('data', (d) => {
-    ok = /awake/.test(d);
+  let done = false; // מדווחים פעם אחת – הפלט יכול להגיע בכמה חלקים
+  const report = (ok) => {
+    if (done) return;
+    done = true;
     onResult(ok);
-  });
-  child.on('error', () => onResult(false));
-  child.on('exit', () => !ok && onResult(false));
+  };
+  child.stdout.on('data', (d) => /awake|failed/.test(d) && report(/awake/.test(d)));
+  child.on('error', () => report(false));
+  child.on('exit', () => report(false));
   child.unref();
   child.stdout.unref();
   return child;
