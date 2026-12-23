@@ -5,6 +5,7 @@
 //   npm run sale -- <קישור> <כמות>  → מצב קנייה מיידי לאירוע אחד
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
 import { loadRuntimeConfig, resolveEvent, log, israelNow, dataDir } from './config.js';
 import { load, save } from './storage.js';
 import { createMessenger } from './messenger.js';
@@ -79,8 +80,9 @@ function scheduleSale(url, q, time) {
   return `⏰ <b>מצב קנייה מתוזמן</b>\n${day} ב-${time} · ${q || cfg.defaults?.quantity || 2} כרטיסים\nאכנס ${lead} דקות לפני, אחכה בתור ואעדכן אותך בכל שלב.\n\n⚠️ המחשב צריך להיות דלוק והסוכן פועל.`;
 }
 function saleTick() {
-  const due = readSales().filter((s) => Date.now() >= s.startAt);
-  if (!due.length) return;
+  // מכירה שהשעה שלה עברה מזמן (המחשב היה כבוי) – נעלמת בלי לפתוח חלון
+  const due = readSales().filter((s) => Date.now() >= s.startAt && Date.now() < s.at + 3 * 3600 * 1000);
+  if (!readSales().some((s) => Date.now() >= s.startAt)) return;
   writeSales(readSales().filter((s) => Date.now() < s.startAt));
   for (const s of due) {
     notify(`🚀 <b>המכירה נפתחת ב-${s.time}</b> – נכנס עכשיו לאתר.\n${esc(s.url)}`);
@@ -132,6 +134,17 @@ if (args.includes('--once')) {
   await startLive(saleEvent(args[1], Number(args[2])));
   log('החלון נשאר פתוח. Ctrl+C לסגירה.');
 } else {
+  // במחשב: רק עותק אחד פועל, אחרת כל הודעה נענית פעמיים
+  if (!SERVER) {
+    await new Promise((ok) => {
+      const lock = net.createServer();
+      lock.once('error', () => {
+        console.log('הבוט כבר פועל בחלון אחר. אין צורך להפעיל שוב.');
+        process.exit(0);
+      });
+      lock.listen(47813, '127.0.0.1', ok);
+    });
+  }
   startBot(cfg, agent.handlers(pending));
   setInterval(drain, 2000);
   setInterval(safe(() => agent.runCycle()), (cfg.checkEveryMinutes ?? 60) * 60000);

@@ -29,12 +29,14 @@ export async function listPerformances(page, event, data) {
   await waitFor(() => data.presentations, 30000, 'רשימת תאריכים');
   const u = new URL(page.url());
   const feature = u.pathname.match(/features\/(\d+)/)[1];
-  return (data.presentations.presentations || [])
-    .filter((p) => !p.soldout && String(p.featureId) === feature)
+  const mine = (data.presentations.presentations || []).filter((p) => String(p.featureId) === feature);
+  data.dates = mine.map((p) => p.dateTime); // כולל תאריכים שאזלו – כדי לדעת מתי האירוע נגמר
+  return mine
+    .filter((p) => !p.soldout)
     .map((p) => {
       const d = new Date(p.dateTime.replace(' ', 'T'));
       const date = `יום ${DAYS[d.getDay()]}' ${d.getDate()}.${d.getMonth() + 1} ${p.dateTime.slice(11, 16)}`;
-      return { url: `${u.origin}/booking/features/${feature}?prsntId=${p.id}`, label: `${date} · ${p.venueName}`, name: p.featureName };
+      return { url: `${u.origin}/booking/features/${feature}?prsntId=${p.id}`, label: `${date} · ${p.venueName}`, when: p.dateTime, name: p.featureName };
     });
 }
 

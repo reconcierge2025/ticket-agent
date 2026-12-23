@@ -1,5 +1,6 @@
 // "הסייר": מופעים חדשים שעלו, מעקב אחרי אמנים (/follow), ואתרי כרטיסים חדשים שהסוכן מוצא לבד.
 import { eventKey, externalDomains } from './discover.js';
+import { isPastUrl } from './past.js';
 import { siteFor } from './sites.js';
 import { esc } from './check.js';
 import { log } from './config.js';
@@ -82,7 +83,7 @@ export function saveCatalog(db, found) {
 /** הופעות קיימות של אמן בקטלוג → הודעה + כפתורי "👀 עקוב". null אם אין קטלוג עדיין. */
 export function existingShowsMessage(db, artist) {
   if (!db.catalog?.events?.length) return null;
-  const hits = db.catalog.events.filter((e) => matchesArtist(artist, e.name));
+  const hits = db.catalog.events.filter((e) => !isPastUrl(db, e.url) && matchesArtist(artist, e.name));
   const nameOf = (e) => e.name.split(': ').slice(1).join(': ') || e.name;
   if (!hits.length) return { text: `🔍 כרגע אין הופעות של ${esc(artist)} באתרים שאני סורק.\nאודיע לך ברגע שתעלה הופעה.` };
   return {

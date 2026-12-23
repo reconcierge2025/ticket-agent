@@ -5,6 +5,7 @@
 //   info    – "לפרטים והרשמה" / "לפרטים נוספים" (אין מכירה ישירה)
 // הקנייה עצמה נעשית אצלך באתר המכירה. הסוכן רק מתריע כשמשהו עובר ל"buy".
 import { esc } from '../check.js';
+import { guessYear } from '../past.js';
 
 export const name = 'tickchak';
 export const kind = 'subevents';
@@ -68,7 +69,7 @@ export async function getSubEvents(page, eventUrl) {
     return {
       id,
       url: r.link || eventUrl,
-      date: d ? `${d[3] ? '20' + d[3] : '2026'}-${d[2].padStart(2, '0')}-${d[1].padStart(2, '0')}` : null,
+      date: d ? (d[3] ? `20${d[3]}-${d[2].padStart(2, '0')}-${d[1].padStart(2, '0')}` : guessYear(d[1], d[2])) : null,
       time,
       label: label || r.text.slice(0, 80),
       status: statusOf(r.text),

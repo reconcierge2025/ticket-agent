@@ -4,6 +4,7 @@
 // מפתחות חינמיים: TICKETMASTER_API_KEY (developer.ticketmaster.com), SEATGEEK_CLIENT_ID (seatgeek.com/account/develop)
 // מחזירים תאריכים, ערים, אולמות, מתי נפתחת המכירה, טווח מחירים ומצב. (אין בממשקים האלה מפת מושבים.)
 import { esc } from './check.js';
+import { isPast } from './past.js';
 import { log } from './config.js';
 import { matchesArtist } from './translit.js';
 
@@ -157,7 +158,8 @@ export async function searchArtistAbroad(cfg, artist) {
     await sleep(250); // לא יותר מ-4 בקשות בשנייה
   }
   const countries = (cfg.intl?.countries || []).map((c) => c.toUpperCase());
-  return out.filter((s) => s.status !== 'cancelled' && (!countries.length || countries.includes(String(s.country).toUpperCase())));
+  const westToday = new Date(Date.now() - 12 * 3600 * 1000).toISOString().slice(0, 10); // עוד לא עבר בשום מקום בעולם
+  return out.filter((s) => s.status !== 'cancelled' && !isPast(s.date, westToday) && (!countries.length || countries.includes(String(s.country).toUpperCase())));
 }
 
 // ---------- עיצוב ----------

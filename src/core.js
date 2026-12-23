@@ -12,6 +12,7 @@ import { intlEnabled, searchArtistAbroad, diffShows, formatChanges, formatExisti
 import { formatSubChanges, formatSubList } from './adapters/tickchak.js';
 import { discover, eventKey, explainEmpty } from './discover.js';
 import * as watches from './watches.js';
+import { purgePast, isPastUrl } from './past.js';
 
 /** כמות ספציפית אם ביקשת, אחרת כל הטווח (ברירת מחדל 2–5). */
 export const withQuantity = (ev, q) => (q ? { ...ev, quantity: q, quantities: [q] } : ev);
@@ -99,6 +100,12 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     if (isNew) notify(`🧠 <b>למדתי לעבוד עם אתר חדש:</b> ${esc(host)}\n${level === 'seats' ? 'מצאתי בו מפת מושבים – אני יודע להביא את השורות הכי קרובות.' : 'אין בו מקומות מסומנים – אני עוקב אחרי זמינות ומחיר.'}`, { urgent: false });
   }
 
+  /** אירועים שעברו נעלמים מהמעקב לבד, בלי הודעה (נרשם בלוג). */
+  function dropPast() {
+    for (const w of purgePast(db, watches)) log(`האירוע עבר – ירד מהמעקב: #${w.id} ${w.url}`);
+  }
+  const configEvents = () => (cfg.events || []).filter((e) => !isPastUrl(db, e.url));
+
   /** בדיקה של אירוע עם ניסיון חוזר, מעקב בריאות והפסקה מנומסת בין בקשות. */
   async function checkTracked(browser, ev) {
     const site = (await pickAdapter(ev)).name;
@@ -168,6 +175,11 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     const browser = await launchScanner(cfg);
     try {
       const r = await checkTracked(browser, ev);
+      if (isPastUrl(db, ev.url)) {
+        dropPast();
+        await notify(`📅 <b>האירוע הזה כבר עבר</b>, אז הוא לא במעקב.\n${esc(ev.url)}`, { to: ev.owner });
+        return;
+      }
       const parts = flat(r).filter((p) => p.status !== 'queue');
       if (!parts.length && r.status !== 'queue') await notify(`😕 לא מצאתי תאריכים פתוחים למכירה ב:\n${esc(ev.url)}`, { to: ev.owner });
       for (const part of parts) {
@@ -191,7 +203,7 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
   async function runCycle({ force = false } = {}) {
     if (running) return false;
     running = true;
-    const mine = [...(cfg.events || []).map((e) => withQuantity(resolveEvent(cfg, e), e.quantity)), ...watches.list().map((w) => watchEvent(cfg, w))];
+    const mine = [...configEvents().map((e) => withQuantity(resolveEvent(cfg, e), e.quantity)), ...watches.list().map((w) => watchEvent(cfg, w))];
     // חיסכון: המופעים במעקב נבדקים בכל סבב, הסריקה הכללית (הכבדה) רק כל discoverEveryHours שעות
     const discoverDue = force || !db.lastDiscovery || Date.now() - Date.parse(db.lastDiscovery) >= (cfg.discoverEveryHours ?? 12) * 3600 * 1000;
     // אין מה לבדוק בדפדפן – לא מפעילים אותו בכלל
@@ -226,6 +238,7 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
         }
         save(db);
       }
+      dropPast();
       const digest = formatDigest(discovered, target);
       if (digest) await notify(digest, { urgent: false });
       if (discoverDue && cfg.discoverNewSites !== false) await probeNewSites(browser, db, notify).catch((e) => log(`שגיאה בסייר: ${e.message}`));
@@ -285,7 +298,7 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     // מופעים צמודים: מה שסומן 🔥 בטלגרם, וגם מה שמוגדר ב-config עם "hot": true
     const hot = [
       ...watches.list().filter((w) => w.hot).map((w) => ({ url: w.url, build: () => watchEvent(cfg, w) })),
-      ...(cfg.events || []).filter((e) => e.hot).map((e) => ({ url: e.url, build: () => resolveEvent(cfg, e) })),
+      ...configEvents().filter((e) => e.hot).map((e) => ({ url: e.url, build: () => resolveEvent(cfg, e) })),
     ];
     if (hotRunning || !hot.length) return;
     hotRunning = true;
@@ -298,6 +311,7 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
           log(`  [hot] שגיאה ב-${h.url}: ${e.message.split('\n')[0]}`);
         }
       }
+      dropPast();
       await healthAlerts();
     } finally {
       save(db);
@@ -309,7 +323,7 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
   // ---------- סיכום יומי ----------
   function statusText() {
     const s = db.stats;
-    const w = watches.list();
+    const w = watches.list().filter((x) => !isPastUrl(db, x.url));
     const lines = [
       `📊 <b>מצב הסוכן</b> (${mode === 'server' ? 'שרת' : mode === 'cloud' ? 'GitHub' : 'מחשב'})`,
       '',
@@ -356,7 +370,7 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
     },
     onSale: (url, q, ctx) => (onSale ? onSale(url, q, ctx) : saleUnavailable),
     onList: (from) => {
-      const w = watches.list(from);
+      const w = watches.list(from).filter((x) => !isPastUrl(db, x.url));
       if (!w.length) return '📋 אין לך מופעים במעקב.\nשלח לי קישור למופע כדי להתחיל.';
       return {
         text:

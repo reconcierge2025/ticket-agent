@@ -7,6 +7,7 @@ import { siteFor } from './sites.js';
 import { inQueue, waitThroughQueue } from './queue.js';
 import { getBuyContext } from './browser.js';
 import { log } from './config.js';
+import { isoDate, isPast, noteDates, pageDates } from './past.js';
 
 const SITE_ADAPTERS = ['kupat', 'ticketmaster', 'bravo', 'leaan', 'ticketnetwork', 'tickchak'];
 
@@ -42,7 +43,14 @@ export async function checkEvent(browser, event, ctx) {
 
     // אירוע עם כמה תאריכים → בודקים כל תאריך בנפרד
     if (adapter.isListing?.(event.url, event)) {
-      const perfs = await adapter.listPerformances(page, event, data);
+      const structured = await pageDates(page);
+      const listed = await adapter.listPerformances(page, event, data);
+      for (const p of listed) p.when ||= isoDate(p.label);
+      // רק כשיש תאריך לכל המופעים אפשר לדעת מה האחרון
+      const known = data.dates || (listed.length && listed.every((p) => p.when) ? listed.map((p) => p.when) : structured);
+      noteDates(db, event.url, known);
+      for (const p of listed) noteDates(db, p.url, [p.when]);
+      const perfs = listed.filter((p) => !isPast(isoDate(p.when)));
       await page.close();
       closed = true;
       log(`  ${event.name}: ${perfs.length} תאריכים`);
@@ -60,11 +68,14 @@ export async function checkEvent(browser, event, ctx) {
 
     // עמוד אירוע עם כמה מופעים (טיקצ'אק) → סטטוס כל מופע, והתראה כשמשהו נפתח למכירה
     if (adapter.getSubEvents) {
-      const subs = await adapter.getSubEvents(page, event.url);
+      const all = await adapter.getSubEvents(page, event.url);
+      if (all.every((s) => s.date)) noteDates(db, event.url, all.map((s) => s.date));
+      const subs = all.filter((s) => !isPast(s.date));
       const subChanges = adapter.diffSubEvents(db, event.url, subs, { firstRun: !db.subs?.[event.url] });
       return { event, status: subs.some((s) => s.status === 'buy') ? 'available' : 'none', seats: [], options: [], improved: [], subs, subChanges };
     }
 
+    if (!event.expanded) noteDates(db, event.url, await pageDates(page));
     const seats = await adapter.getSeats(page, event, data);
 
     // אתר בלי מקומות מסומנים → זמינות ומחיר

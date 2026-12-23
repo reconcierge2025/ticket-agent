@@ -237,3 +237,28 @@ test('קריאת מיקום בתור', () => {
   assert.deepEqual(parseQueueText('מקומך בתור: 1,234 · זמן משוער 12 דקות'), { position: 1234, etaMinutes: 12 });
   assert.equal(parseQueueText('Your number in line: 87').position, 87);
 });
+
+test('אירועים שעברו: זיהוי תאריך, ניקוי מהמעקב, מופע שנדחה', async () => {
+  const { isoDate, guessYear, isPast, noteDates, purgePast, ldDates } = await import('../src/past.js');
+  assert.equal(isoDate('יום ד 01.12.2026 · 20:30'), '2026-12-01');
+  assert.equal(isoDate('2026-12-01T20:30:00'), '2026-12-01');
+  assert.equal(isoDate('5/1/27'), '2027-01-05');
+  assert.equal(isoDate("יום ה' 13.5 21:00"), null); // בלי שנה – לא מנחשים
+  assert.equal(guessYear(5, 1, '2026-12-23'), '2027-01-05');
+  assert.equal(guessYear(1, 12, '2026-12-23'), '2026-12-01');
+  assert.equal(isPast('2026-12-23', '2026-12-23'), false); // מופע של הערב נשאר
+  assert.equal(isPast(null, '2026-12-23'), false);
+  assert.deepEqual(ldDates(['{"@graph":[{"@type":"MusicEvent","startDate":"2027-01-02"}]}', 'לא JSON']), ['2027-01-02']);
+
+  let items = [{ id: 1, url: 'past' }, { id: 2, url: 'future' }, { id: 3, url: 'unknown' }];
+  const watches = { list: () => items, remove: (id) => (items = items.filter((w) => w.id !== id)) };
+  const db = { best: { past: {}, future: {} }, intl: { a: { date: '2026-01-01' }, b: { date: '2027-01-01' } } };
+  noteDates(db, 'past', ['2026-11-24', '2026-12-01']);
+  noteDates(db, 'future', ['2026-12-01', '2027-02-01']);
+  assert.deepEqual(purgePast(db, watches, '2026-12-23').map((w) => w.url), ['past']);
+  assert.deepEqual(items.map((w) => w.url), ['future', 'unknown']);
+  assert.deepEqual(Object.keys(db.best), ['future']);
+  assert.deepEqual(Object.keys(db.intl), ['b']);
+  noteDates(db, 'past', ['2027-03-01']); // נדחה לתאריך חדש
+  assert.deepEqual(purgePast(db, { list: () => [{ id: 9, url: 'past' }], remove() {} }, '2026-12-23'), []);
+});

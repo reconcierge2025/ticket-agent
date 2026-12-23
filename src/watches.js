@@ -10,9 +10,11 @@ export function list(owner) {
   try {
     items = JSON.parse(fs.readFileSync(file(), 'utf8'));
   } catch {}
-  // רשומות ישנות בלי מזהה – מקבלות מזהה
-  let next = Math.max(0, ...items.map((w) => w.id || 0)) + 1;
-  for (const w of items) w.id ||= next++;
+  // רשומות ישנות בלי מזהה מספרי – מקבלות מספר ונשמרות, כדי שהכפתורים וההסרה יעבדו עליהן
+  const old = items.filter((w) => !Number.isInteger(w.id));
+  let next = Math.max(0, ...items.map((w) => (Number.isInteger(w.id) ? w.id : 0))) + 1;
+  for (const w of old) w.id = next++;
+  if (old.length) write(items);
   return owner ? items.filter((w) => !w.owner || w.owner === String(owner)) : items;
 }
 
