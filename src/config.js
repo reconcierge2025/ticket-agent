@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { say } from './console-rtl.js';
 
 export const dataDir = () => process.env.AGENT_DATA_DIR || 'data';
 
@@ -37,7 +38,7 @@ export function israelNow(d = new Date()) {
 
 export function log(...a) {
   const line = `[${new Date().toLocaleString('he-IL', { timeZone: 'Asia/Jerusalem' })}] ${a.join(' ')}`;
-  console.log(line);
+  say(line);
   fs.mkdirSync(dataDir(), { recursive: true });
   fs.appendFileSync(path.join(dataDir(), 'agent.log'), line + '\n', 'utf8');
 }

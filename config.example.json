@@ -47,15 +47,15 @@
       "pageLinkPattern": "^https://www\\.kupat\\.co\\.il/[a-z0-9_]+/?$",
       "eventLinkPattern": "/booking/features/\\d+\\?.*prsntId=\\d+",
       "keywords": [],
-      "maxPages": 40,
-      "maxEvents": 80
+      "maxPages": 200,
+      "maxEvents": 250
     },
     {
       "name": "Ticketmaster",
       "listUrl": "https://www.ticketmaster.co.il/homepage/ALL/iw",
       "eventLinkPattern": "ticketmaster\\.co\\.il/event/[A-Z0-9]+/",
       "keywords": [],
-      "maxEvents": 40
+      "maxEvents": 150
     },
     {
       "name": "טיקצ'אק LIVE",

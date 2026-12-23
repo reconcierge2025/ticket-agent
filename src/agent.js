@@ -13,6 +13,7 @@ import { sendPhoto } from './telegram.js';
 import { runLive, esc } from './check.js';
 import { startBot } from './bot.js';
 import { keepAwake } from './awake.js';
+import { say } from './console-rtl.js';
 import { createAgent, withQuantity } from './core.js';
 
 const args = process.argv.slice(2);
@@ -140,7 +141,7 @@ if (args.includes('--once')) {
     await new Promise((ok) => {
       const lock = net.createServer();
       lock.once('error', () => {
-        console.log('הבוט כבר פועל בחלון אחר. אין צורך להפעיל שוב.');
+        say('הבוט כבר פועל בחלון אחר. אין צורך להפעיל שוב.');
         process.exit(0);
       });
       lock.listen(47813, '127.0.0.1', ok);

@@ -226,7 +226,14 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
       const events = [...mine, ...found.filter((e) => !myKeys.has(eventKey(e.url)))];
       log(`סבב בדיקה: ${mine.length} במעקב + ${events.length - mine.length} מהסריקה הכללית`);
 
+      // הסריקה הכללית ארוכה: שולחים מה שנמצא כל כמה מופעים, לא רק בסוף
       const discovered = [];
+      let sinceDigest = 0;
+      const sendDigest = async () => {
+        const digest = formatDigest(discovered.splice(0), target);
+        sinceDigest = 0;
+        if (digest) await notify(digest, { urgent: false });
+      };
       for (const ev of events) {
         try {
           const r = await checkTracked(browser, ev);
@@ -236,11 +243,11 @@ export function createAgent({ cfg, db, notify, onSale, onGrab, onCancel, mode = 
         } catch (e) {
           log(`  שגיאה ב-${ev.name}: ${e.message.split('\n')[0]}`);
         }
+        if (ev.discovered && ++sinceDigest >= (cfg.digestEvery ?? 10)) await sendDigest();
         save(db);
       }
+      await sendDigest();
       dropPast();
-      const digest = formatDigest(discovered, target);
-      if (digest) await notify(digest, { urgent: false });
       if (discoverDue && cfg.discoverNewSites !== false) await probeNewSites(browser, db, notify).catch((e) => log(`שגיאה בסייר: ${e.message}`));
       await scanAbroad().catch((e) => log(`שגיאה בחו"ל: ${e.message}`));
       db.lastCycle = new Date().toISOString();

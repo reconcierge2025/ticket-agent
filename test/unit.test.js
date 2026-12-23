@@ -262,3 +262,13 @@ test('אירועים שעברו: זיהוי תאריך, ניקוי מהמעקב,
   noteDates(db, 'past', ['2027-03-01']); // נדחה לתאריך חדש
   assert.deepEqual(purgePast(db, { list: () => [{ id: 9, url: 'past' }], remove() {} }, '2026-12-23'), []);
 });
+
+test('עברית בחלון CMD: הופכים רק לתצוגה, מספרים ואנגלית נשארים', async () => {
+  const { visual, forConsole } = await import('../src/console-rtl.js');
+  assert.equal(visual('שלום'), 'םולש');
+  assert.equal(visual('נמצאו 25 מופעים'), 'םיעפומ 25 ואצמנ');
+  assert.equal(visual('שורה 4 (Red Hot) 20:30'), '20:30 (Red Hot) 4 הרוש');
+  assert.equal(visual('only english 12'), 'only english 12');
+  assert.equal(forConsole('[23.12.2026, 15:26:42] הבוט פעיל'), '[23.12.2026, 15:26:42] ליעפ טובה');
+  assert.equal(forConsole(`${'אבג '.repeat(30)}סוף`, 60).split('\n')[0].includes('ףוס'), false); // ההתחלה בשורה הראשונה
+});
