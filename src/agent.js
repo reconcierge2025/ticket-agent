@@ -12,6 +12,7 @@ import { createMessenger } from './messenger.js';
 import { sendPhoto } from './telegram.js';
 import { runLive, esc } from './check.js';
 import { startBot } from './bot.js';
+import { keepAwake } from './awake.js';
 import { createAgent, withQuantity } from './core.js';
 
 const args = process.argv.slice(2);
@@ -144,6 +145,7 @@ if (args.includes('--once')) {
       });
       lock.listen(47813, '127.0.0.1', ok);
     });
+    if (cfg.keepAwake !== false) keepAwake((ok) => log(ok ? 'המחשב לא ייכנס לשינה כל עוד החלון הזה פתוח' : 'לא הצלחתי למנוע שינה – המחשב עלול להירדם והבוט ייעצר'));
   }
   startBot(cfg, agent.handlers(pending));
   setInterval(drain, 2000);
